@@ -45,7 +45,8 @@ struct ClockReading {
             // 下午三点到四点半 inherits the period. A 24-hour clock stays explicit.
             if second.range(of: "^" + marker, options: .regularExpression) == nil,
                let prefix = first.range(of: "^" + marker, options: .regularExpression),
-               let hour = numberValue(String(second.prefix { !"点:：".contains($0) })), hour < 12 {
+               let hour = numberValue(String(second.prefix { !"点:：".contains($0) })),
+               hour < 12 || (hour == 12 && first[prefix] == "晚上") {
                 second = String(first[prefix]) + second
             }
             guard let end = dateValue(second, on: date, calendar: calendar), end > begin else {
@@ -68,6 +69,9 @@ struct ClockReading {
         let digits = ["零":0, "〇":0, "一":1, "二":2, "两":2, "三":3, "四":4,
                       "五":5, "六":6, "七":7, "八":8, "九":9]
         if let n = digits[text] { return n }
+        if text.count == 2, text.hasPrefix("零") || text.hasPrefix("〇") {
+            return digits[String(text.dropFirst())]
+        }
         let parts = text.components(separatedBy: "十")
         guard parts.count == 2, let tens = parts[0].isEmpty ? 1 : digits[parts[0]],
               let ones = parts[1].isEmpty ? 0 : digits[parts[1]] else { return nil }
@@ -82,14 +86,22 @@ struct ClockReading {
         let fixed = ["":0, "半":30, "一刻":15, "三刻":45]
         if !text.contains("点") && suffix.count != 2 { return nil }
         guard let minute = fixed[suffix] ?? numberValue(String(suffix.prefix { $0 != "分" })), minute < 60 else { return nil }
+        if ["凌晨","早上","上午"].contains(period) && hour > 12 { return nil }
         if ["下午","晚上"].contains(period) && (1...11).contains(hour) { hour += 12 }
         if period == "中午" {
             if (1...2).contains(hour) { hour += 12 }
             guard (11...14).contains(hour) else { return nil }
         }
-        if ["凌晨","晚上"].contains(period) && hour == 12 { hour = 0 }
-        guard let date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day),
-              calendar.isDate(date, inSameDayAs: day),
+        // 今晚十二点 ends today, while 今天凌晨十二点 starts it.
+        var clockDay = day
+        if period == "晚上", hour == 12 {
+            guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: day) else { return nil }
+            clockDay = tomorrow
+            hour = 0
+        }
+        if period == "凌晨" && hour == 12 { hour = 0 }
+        guard let date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: clockDay),
+              calendar.isDate(date, inSameDayAs: clockDay),
               calendar.component(.hour, from: date) == hour,
               calendar.component(.minute, from: date) == minute else { return nil }
         return date

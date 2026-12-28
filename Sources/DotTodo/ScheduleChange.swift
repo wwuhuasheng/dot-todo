@@ -2,7 +2,8 @@ import Foundation
 
 /// Reassemble one rescheduling notice, without joining separate speakers or paragraphs.
 enum ScheduleChange {
-    static let change = "(?:调整至|调整为|调至|调到|改至|改到|改为|推迟至|提前至|推迟到|提前到)"
+    // 提前到场 and 提前到达 are arrival instructions, not a replacement time.
+    static let change = #"(?:调整至|调整为|调至|调到|改至|改到|改为|推迟至|提前至|推迟到|提前到(?!场|达|岗|校|店|会|\s*$))"#
     static func reflow(_ text: String) -> String {
         guard text.contains("原") else { return text }
         var output: [String] = []

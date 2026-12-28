@@ -4,8 +4,8 @@
 <key>CFBundleExecutable</key><string>DotTodo</string>
 <key>CFBundleIdentifier</key><string>local.dottodo.capture</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.8.16</string>
-<key>CFBundleVersion</key><string>28</string>
+<key>CFBundleShortVersionString</key><string>0.8.17</string>
+<key>CFBundleVersion</key><string>29</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSCalendarsFullAccessUsageDescription</key><string>用于列出可写日历，并将你确认的日程添加到所选日历。</string>

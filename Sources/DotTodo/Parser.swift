@@ -57,7 +57,9 @@ enum MessageParser {
     // Only share a day with a new time in the same sentence or an explicit list.
     private static func clauses(_ text: String, listDay: String?) -> [Clause] {
         var output: [Clause] = []
-        for sentence in text.components(separatedBy: CharacterSet(charactersIn: "。；;！!？?\n")) {
+        // Keep a question mark on its clause until intent has been checked.
+        let sentences = text.replacingOccurrences(of: "([？?])", with: "$1。", options: .regularExpression)
+        for sentence in sentences.components(separatedBy: CharacterSet(charactersIn: "。；;！!\n")) {
             var parts: [Clause] = []
             var day = listDay
             let separated = sentence.replacingOccurrences(of: "然后(?=" + timePrefix + "|" + datePattern + ")", with: "，", options: .regularExpression)
@@ -72,11 +74,12 @@ enum MessageParser {
                         parts.removeLast()
                         continue
                     }
-                    if explicit == nil, let length = duration(in: line), length.0 == line {
+                    let lengthField = line.hasPrefix("会议时长") ? String(line.dropFirst(2)) : line
+                    if explicit == nil, let length = duration(in: lengthField), length.0 == lengthField {
                         parts[last].durations.append((part, length.1))
                         continue
                     }
-                    if line.range(of: "^(?:时间|会议|还是|临时)?(?:改到|改为|调至|改至|调整至|调整为|调到|提前至|推迟|提前到|延期|延后|改期)", options: .regularExpression) != nil {
+                    if line.range(of: "^(?:时间|会议|还是|临时)?(?:" + ScheduleChange.change + "|推迟|延期|延后|改期)", options: .regularExpression) != nil {
                         parts[last].source += "，" + part
                         day = nil
                         continue
@@ -127,12 +130,13 @@ enum MessageParser {
     private static let numericDate = #"(?<![0-9a-zA-Z.．/])(?:[0-9]{4}[.．/])?[0-9]{1,2}[.．/][0-9]{1,2}(?!\s*小\s*时)(?:[日号]|(?=$|[\s，,]|上午|下午|早上|晚上|中午|凌晨|开会|会议|评审|面试|培训|考试|答辩|体检))"#
     private static let dateNumber = #"(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})"#
     private static let monthDay = #"(?<![0-9])(?:[0-9]{4}年\s*)?"# + dateNumber + #"月\s*"# + dateNumber + #"(?:\s*[日号]|(?![0-9]))"#
-    private static let datePattern = "大后天|今天|明天|后天|(?:下下|[下本这])?(?:周|星期)[一二三四五六日天]|" + monthDay + "|" + numericDate
+    private static let isoDate = #"(?<![0-9A-Za-z-])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9A-Za-z-])"#
+    private static let datePattern = "大后天|今天|明天|后天|(?:下下|[下本这])?(?:周|星期)[一二三四五六日天]|" + monthDay + "|" + numericDate + "|" + isoDate
 
     private static let weekdaySuffix = #/^\s*\(\s*(?:本|这)?(?:周|星期)([一二三四五六日天])\s*\)/#
 
     private static func calendarDate(_ token: String, from today: Date, calendar: Calendar) -> Date? {
-        let fields = token.split { $0.isWhitespace || "年月日号.．/".contains($0) }
+        let fields = token.split { $0.isWhitespace || "年月日号.．/-".contains($0) }
         let numbers = fields.compactMap { ClockReading.numberValue(String($0)) }
         guard numbers.count == fields.count, (2...3).contains(numbers.count) else { return nil }
         let month = numbers[numbers.count - 2]
@@ -205,7 +209,7 @@ enum MessageParser {
                 normalized.range(of: titledNotice, options: .regularExpression) != nil
             if let last = lines.last, !last.isEmpty,
                last.range(of: #"[。！？；!?;]$"#, options: .regularExpression) == nil,
-               normalized.range(of: #"^(?:时长|预计持续|持续|历时|地点[:在是]|位置[:在是])"#, options: .regularExpression) != nil,
+               normalized.range(of: #"^(?:(?:会议)?时长|预计持续|持续|历时|地点[:在是]|位置[:在是])"#, options: .regularExpression) != nil,
                dateToken(normalized) == nil {
                 lines[lines.count - 1] += (last.hasSuffix("，") || last.hasSuffix(",") ? "" : "，") + line
                 continue
@@ -357,7 +361,7 @@ enum MessageParser {
                             weekdayMismatch = true
                             hint = "相对日期与星期不一致，请核对日期"
                         } else if cal.component(.year, from: proposed) > year,
-                           token.range(of: #"^[0-9]{4}[年./]"#, options: .regularExpression) == nil,
+                           token.range(of: #"^[0-9]{4}[年./-]"#, options: .regularExpression) == nil,
                            let original = cal.date(byAdding: .year, value: -1, to: proposed),
                            cal.component(.day, from: original) == cal.component(.day, from: proposed),
                            cal.component(.weekday, from: original) == expected {
@@ -467,9 +471,16 @@ enum MessageParser {
             guard !line.isEmpty, match("取消|不用|不必|无需|不要|别再|已完成|不再|不去|不开|不交|不发|暂缓|作废") == nil,
                   !line.contains("负责") || line.contains("我负责") else { continue }
             if match("已(?:经)?(?:提交|交了|发给|发送|发到|办完|处理完|结束|完成|取了|开完|确认完)|讨论过了") != nil { continue }
-            if match(#"^(?:取件码|提货码|验证码|快递单号)[:：\s]*[0-9A-Za-z-]+$|^收到请回复$"#) != nil { continue }
+            if match(#"^(?:取件码|提货码|验证码|快递单号|(?:腾讯|飞书|Zoom)?会议(?:号|ID|密码))[:：\s]*[0-9A-Za-z-][0-9A-Za-z\s-]*$|^收到请回复$"#) != nil { continue }
+            if match(#"已(?:经)?(?:发布|公布|取件?|签收|领取)(?:了|完毕)?$"#) != nil { continue }
             // Apply intent checks before both the known-activity and generic dated paths.
-            if match(#"是否|吗\s*$"#) != nil && match("确认|询问|问一下|麻烦|帮我|提醒我") == nil { continue }
+            if match(#"是否|几点|什么时候|[吗?]$"#) != nil && match("确认|询问|问一下|麻烦|帮我|提醒我|记得") == nil { continue }
+            // A negated task is different from a requirement waived after the task.
+            if let negation = line.range(of: "不需要|不打算|不想", options: .regularExpression) {
+                let preceding = line[..<negation.lowerBound]
+                if preceding.range(of: "开会|会议|考试|培训|面试|答辩|上课|参加|提交|交报告|交作业", options: .regularExpression) == nil ||
+                    line[negation.upperBound...].hasPrefix("我参加") { continue }
+            }
             if match(#"(?:没有|没|不)(?:参加|见面|开会|会议|买|取快递|培训|面试|聚餐|评审|例会)"#) != nil { continue }
             if dateToken(line) == nil, match("^(?:会议号(?:后续|稍后|另行)|.{0,24}可以线上参会|邀请了|现面向.*(?:预约|报名)|如有.*观看|如出现|如需观看|因此请.*按需报名|今后不再)|(?:报名|预约)链接[:：]") != nil { continue }
             let namedEvent = match(#"^.{1,70}?(?:定于|将于).+?(?:举行|举办|召开|开展)[~\s]*$"#) != nil
@@ -503,7 +514,7 @@ enum MessageParser {
             // or a casual question is not a task, and uncertain matches need review.
             if !known {
                 guard let dayToken = dateText, day != nil,
-                      match("天气|下雨|下雪|降温|怎么样|是不是|看见|听见|不见|不考|没考|没有|不想|不参加|不需要|不打算|[吗呢]$") == nil else { continue }
+                      match("天气|下雨|下雪|降温|怎么样|是不是|看见|听见|不见|不考|没考|没有|不参加|[吗呢]$") == nil else { continue }
                 var subject = line.replacingOccurrences(of: dayToken, with: "")
                 if let token = clock?.token { subject = subject.replacingOccurrences(of: token, with: "") }
                 subject = subject.replacingOccurrences(of: "上午|下午|中午|早上|晚上|凌晨", with: "", options: .regularExpression)
@@ -547,7 +558,7 @@ enum MessageParser {
                 .replacingOccurrences(of: "开个会", with: "开会").replacingOccurrences(of: "一下", with: "")
             title = title.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "，(?:时长|持续)$", with: "", options: .regularExpression)
-            if correction, let comma = title.firstIndex(of: "，") {
+            if correction, let comma = title.firstIndex(where: { $0 == "," || $0 == "，" }) {
                 title = String(title[..<comma])
             }
             if appointment || !known {
