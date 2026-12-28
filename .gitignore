@@ -1,0 +1,8 @@
+.DS_Store
+.build/
+build/
+.swiftpm/
+
+# Local development skills
+.agents/skills/swift-testing-expert/
+/skills-lock.json

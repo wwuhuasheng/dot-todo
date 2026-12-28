@@ -1,0 +1,47 @@
+name: Publish macOS release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dot-todo-macos-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read version and protect existing releases
+        id: version
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if git show-ref --quiet --verify "refs/tags/v$version"; then
+            echo "Tag v$version already exists. Bump Info.plist before releasing a new build." >> "$GITHUB_STEP_SUMMARY"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test, build and verify the installer
+        run: |
+          ./test.sh
+          ./build.sh
+          ./package.sh
+      - name: Publish installer and checksums
+        if: steps.version.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Dot todo $TAG" \
+            --notes-file Docs/Release.md build/release/*.pkg build/release/*.zip build/release/SHA256SUMS.txt
+          echo "[Dot todo $TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
