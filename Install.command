@@ -9,10 +9,12 @@ fi
 mkdir -p build
 work=$(mktemp -d "$PWD/build/installer.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cp Info.plist build.sh package.sh "$work/"
+cp Info.plist "$work/"
+mkdir "$work/Scripts"
+cp Scripts/build.sh Scripts/package.sh "$work/Scripts/"
 ditto Sources "$work/Sources"
-"$work/build.sh"
-"$work/package.sh"
+"$work/Scripts/build.sh"
+"$work/Scripts/package.sh"
 pkg="DotTodo-$(plutil -extract CFBundleShortVersionString raw Info.plist)-macOS-arm64.pkg"
 mkdir -p build/installer
 cp "$work/build/release/$pkg" "build/installer/$pkg"

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 mkdir -p build
 swiftc Sources/DotTodo/{Candidate,ClockParser,ScheduleChange,Recruitment,Parser}.swift Tests/main.swift -o build/check
 build/check

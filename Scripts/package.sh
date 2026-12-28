@@ -1,7 +1,7 @@
 #!/bin/bash
 # Package the exact signed build which passed review, without recompiling it.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 app="build/Dot todo.app"
 info="$app/Contents/Info.plist"
 version=$(plutil -extract CFBundleShortVersionString raw Info.plist)

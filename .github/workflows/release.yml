@@ -38,9 +38,9 @@ jobs:
           fi
       - name: Test, build and verify the installer
         run: |
-          ./test.sh
-          ./build.sh
-          ./package.sh
+          ./Scripts/test.sh
+          ./Scripts/build.sh
+          ./Scripts/package.sh
       - name: Publish installer and checksums
         if: inputs.rehearsal || steps.version.outputs.exists != 'true'
         env:
