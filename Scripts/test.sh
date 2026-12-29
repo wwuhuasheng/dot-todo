@@ -2,13 +2,17 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-swiftc Sources/DotTodo/{Candidate,ClockParser,ScheduleChange,Recruitment,Parser}.swift Tests/main.swift -o build/check
+swiftc -parse-as-library Sources/DotTodo/{Candidate,CloudRecognition}.swift Tests/CloudChecks.swift -o build/cloud-check
+build/cloud-check
+# Retain historical parser fixtures for comparison, outside the shipped app.
+legacy=(Tests/Legacy/{ClockParser,ScheduleChange,Recruitment,Parser}.swift)
+swiftc Sources/DotTodo/Candidate.swift "${legacy[@]}" Tests/main.swift -o build/check
 build/check
-swiftc -parse-as-library Sources/DotTodo/{Candidate,ClockParser,ScheduleChange,Recruitment,Parser}.swift Tests/MessageChecks.swift -o build/messages
+swiftc -parse-as-library Sources/DotTodo/Candidate.swift "${legacy[@]}" Tests/MessageChecks.swift -o build/messages
 build/messages
-swiftc Sources/DotTodo/{Candidate,ClockParser,ScheduleChange,Recruitment,Parser,Save,Theme}.swift Tests/SaveChecks.swift -o build/save-check
+swiftc Sources/DotTodo/{Candidate,Save,Theme}.swift "${legacy[@]}" Tests/SaveChecks.swift -o build/save-check
 build/save-check
-swiftc -parse-as-library Sources/DotTodo/{Candidate,ClockParser,ScheduleChange,Recruitment,Parser,ScreenText,RegionCapture,Theme}.swift Tests/ImageChecks.swift -o build/image-check
+swiftc -parse-as-library Sources/DotTodo/{Candidate,ScreenText,RegionCapture,Theme}.swift "${legacy[@]}" Tests/Legacy/LegacyScreenText.swift Tests/ImageChecks.swift -o build/image-check
 build/image-check
 swiftc -parse-as-library Sources/DotTodo/Shortcut.swift Tests/ShortcutChecks.swift -o build/shortcut-check
 build/shortcut-check

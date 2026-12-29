@@ -64,6 +64,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if handler == nil { option.action = nil }
         }
         settings.submenu = choices
+        menu.addItem(withTitle: "AI 识别设置…", action: #selector(configureAI), keyEquivalent: "").target = self
         menu.addItem(withTitle: "显示输入框",
                      action: #selector(show), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -79,6 +80,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(withTitle: "关闭窗口", action: #selector(closeCapture), keyEquivalent: "w").target = self
         NSApp.mainMenu = main
         show()
+        if CommandLine.arguments.contains("--configure-ai") {
+            DispatchQueue.main.async { [weak self] in self?.configureAI() }
+        }
     }
 
     private func refreshShortcut() {
@@ -114,6 +118,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         defer { configuring = false }
         ShortcutDialog.present(for: sender.tag == Int(ShortcutAction.quickEntry.rawValue) ? entryShortcut : shortcut)
         refreshShortcut()
+    }
+
+    @objc func configureAI() {
+        guard !configuring, picker == nil, entryWindow?.busy != true, window?.attachedSheet == nil,
+              draft?.canImport != false else { return }
+        show()
+        draft?.aiSettings = true
     }
 
     @objc func selectRegion() {

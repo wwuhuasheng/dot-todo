@@ -41,15 +41,15 @@ import UniformTypeIdentifiers
 
     @MainActor static func main() async throws {
         let capturedAt = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 13, minute: 9, second: 56))!
-        let chat = try ScreenText.recognize(.data(fixture(chat: true)), capturedAt: capturedAt)
-        let message = ScreenText.rows(chat.labels)
+        let chat = try LegacyScreenText.recognize(.data(fixture(chat: true)), capturedAt: capturedAt)
+        let message = LegacyScreenText.rows(chat.labels)
         print("Synthetic message", message)
         let nextDay = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 26))!
         let tasks = MessageParser.parse(message, base: chat.capturedAt!, capturedAt: chat.capturedAt)
         precondition(tasks.count == 1 && tasks[0].senderName == "小林" && tasks[0].capturedAt == capturedAt)
         precondition(tasks[0].start == nextDay && !tasks[0].timed && !tasks[0].missingDay)
         precondition(tasks[0].cleanTitle == "带上门禁卡")
-        let wrapped = ScreenText(image: chat.image, labels: [
+        let wrapped = LegacyScreenText(image: chat.image, labels: [
             .init(text: "小林", rect: CGRect(x:0.12,y:0.81,width:0.08,height:0.05)),
             .init(text: "希望你明天要", rect: CGRect(x:0.14,y:0.67,width:0.42,height:0.08)),
             .init(text: "带上门禁卡", rect: CGRect(x:0.14,y:0.56,width:0.38,height:0.08))
@@ -62,20 +62,19 @@ import UniformTypeIdentifiers
         defer { try? FileManager.default.removeItem(at: folder) }
         let localImage = folder.appendingPathComponent("截屏2026-12-25 13.09.56.png")
         try fixture(chat: true).write(to: localImage)
-        let fromFile = try ScreenText.recognize(.file(localImage))
-        let fromPreview = Draft()
-        fromPreview.preview = fromFile
-        fromPreview.insert(ScreenText.rows(fromFile.labels), append: false)
-        guard fromPreview.textCapturedAt == capturedAt else {
+        let fromFile = try LegacyScreenText.recognize(.file(localImage))
+        let prepared = try ScreenText.prepare(.file(localImage))
+        guard prepared.capturedAt == capturedAt, fromFile.capturedAt == capturedAt,
+              prepared.jpeg.starts(with:[0xff, 0xd8]) else {
             print("Screenshot capture time lost after import"); exit(1)
         }
         let examTime = Calendar.current.date(from: DateComponents(year:2026,month:12,day:26,hour:0,minute:1))!
-        let shot = try ScreenText.recognize(.data(fixture(exam:true)), capturedAt:examTime)
+        let shot = try LegacyScreenText.recognize(.data(fixture(exam:true)), capturedAt:examTime)
         let exams = MessageParser.parse(shot.messageText, base:examTime,capturedAt:shot.capturedAt)
         precondition(exams.count == 1 && exams[0].cleanTitle == "考试" && exams[0].missingClock)
         precondition(exams[0].start == Calendar.current.date(from:DateComponents(year:2026,month:12,day:28)))
         print("OCR 后天考试 → 2026-12-28 passed")
-        let janShot = try ScreenText.recognize(.data(fixture(january:true)), capturedAt:examTime)
+        let janShot = try LegacyScreenText.recognize(.data(fixture(january:true)), capturedAt:examTime)
         let january = MessageParser.parse(janShot.messageText, base:examTime,capturedAt:janShot.capturedAt)
         print("January OCR", janShot.messageText, january.map(\.detail))
         guard january.count == 1, january[0].cleanTitle == "拯救世界",
@@ -83,7 +82,7 @@ import UniformTypeIdentifiers
         let stamp = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 15, minute: 54))!
         for (phrase, title, day, hour, minute) in [("明早9:05考试","考试",27,9,5),
             ("今晚8:37取快递","取快递",26,20,37), ("明天不参加培训","",0,0,0)] {
-            let image = try ScreenText.recognize(.data(fixture(phrase: phrase)), capturedAt: stamp)
+            let image = try LegacyScreenText.recognize(.data(fixture(phrase: phrase)), capturedAt: stamp)
             let rows = MessageParser.reviewItems(image.messageText, base: Calendar.current.startOfDay(for: stamp), capturedAt: image.capturedAt)
             print("OCR review", phrase, image.messageText, rows.map { ($0.cleanTitle, $0.detail, $0.senderName) })
             guard !image.messageText.isEmpty else { exit(1) }
@@ -96,7 +95,7 @@ import UniformTypeIdentifiers
                   item.senderName == nil, !item.missingClock, !item.missingDay, item.delivery == .both,
                   item.capturedAt == stamp else { exit(1) }
         }
-        let paragraph = ScreenText(image: chat.image, labels: [
+        let paragraph = LegacyScreenText(image: chat.image, labels: [
             .init(text: "小林：明天上午九点开会，", rect: CGRect(x:0.1,y:0.7,width:0.6,height:0.08)),
             .init(text: "地点在研修间，", rect: CGRect(x:0.1,y:0.6,width:0.4,height:0.08)),
             .init(text: "下午两点交报告。", rect: CGRect(x:0.1,y:0.5,width:0.45,height:0.08)),
@@ -109,7 +108,23 @@ import UniformTypeIdentifiers
         precondition(review[1].start == Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 27, hour: 14)))
         precondition(review[2].missingClock)
         print("Wrapped paragraph review passed")
-        let wrappedNotice = ScreenText(image: chat.image, labels: [
+        let notice = LegacyScreenText(image: chat.image, labels: [
+            .init(text:"小林", rect:CGRect(x:0.08,y:0.90,width:0.1,height:0.05)),
+            .init(text:"各位同学大家下午好", rect:CGRect(x:0.1,y:0.78,width:0.4,height:0.08)),
+            .init(text:"为介绍准备物资、行程安排，我们在明天中", rect:CGRect(x:0.1,y:0.65,width:0.8,height:0.08)),
+            .init(text:"午特此开展行前培训。", rect:CGRect(x:0.1,y:0.55,width:0.4,height:0.08)),
+            .init(text:"时间：明天下午13： 00", rect:CGRect(x:0.1,y:0.38,width:0.5,height:0.08)),
+            .init(text:"地点：教学楼报告厅", rect:CGRect(x:0.1,y:0.28,width:0.4,height:0.08)),
+            .init(text:"面向：全体学生", rect:CGRect(x:0.1,y:0.18,width:0.4,height:0.08))
+        ], capturedAt:stamp)
+        let training = MessageParser.reviewItems(notice.messageText, base:stamp, capturedAt:notice.capturedAt)
+        precondition(training.count == 1 && training[0].cleanTitle == "行前培训" && training[0].senderName == "小林")
+        precondition(training[0].start == Calendar.current.date(from: DateComponents(year:2026, month:12, day:27, hour:13)))
+        precondition(training[0].location == "教学楼报告厅" && training[0].capturedAt == stamp)
+        precondition(training[0].delivery == .both && !training[0].included && training[0].issue == nil)
+        precondition(training[0].noticeSummary == "在教学楼报告厅举行行前培训。")
+        print("Labelled notice review passed")
+        let wrappedNotice = LegacyScreenText(image: chat.image, labels: [
             .init(text: "各位同学：", rect: CGRect(x:0.1,y:0.7,width:0.25,height:0.08)),
             .init(text: "学校定于12月26号（本周六）", rect: CGRect(x:0.1,y:0.6,width:0.7,height:0.08)),
             .init(text: "下午14点举办新年音乐会，邀请了", rect: CGRect(x:0.1,y:0.5,width:0.75,height:0.08)),
@@ -119,7 +134,7 @@ import UniformTypeIdentifiers
         precondition(concert.count == 1 && concert[0].cleanTitle == "新年音乐会" && concert[0].senderName == nil)
         precondition(concert[0].start == Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 14)))
         precondition(concert[0].note?.contains("已过") == true && !concert[0].included)
-        let clippedForm = ScreenText(image: chat.image, labels: [
+        let clippedForm = LegacyScreenText(image: chat.image, labels: [
             .init(text: "请大家于明日（周六）12:00前填写", rect: CGRect(x:0.1,y:0.075,width:0.7,height:0.07)),
             .init(text: "残缺文字", rect: CGRect(x:0.1,y:0.001,width:0.3,height:0.04))
         ], capturedAt: stamp)
@@ -128,16 +143,16 @@ import UniformTypeIdentifiers
         precondition(forms[0].noticeSummary?.contains("末行不完整") == true)
         let sample = fixture()
         let empty = fixture(blank: true)
-        let result = try await Task.detached { try ScreenText.recognize(.data(sample)) }.value
-        let value = ScreenText.rows(result.labels)
+        let result = try await Task.detached { try LegacyScreenText.recognize(.data(sample)) }.value
+        let value = LegacyScreenText.rows(result.labels)
         print("Synthetic chart OCR:",value)
         precondition(value.contains("开会") && value.contains("350") && value.contains("120"))
-        let groups = ScreenText.columns(result.labels)
+        let groups = LegacyScreenText.columns(result.labels)
         print("Chart columns:", groups)
         precondition(groups.contains("Q1\t120") && groups.contains("Q2\t350") && groups.contains("Q3\t200"))
-        let blank = try ScreenText.recognize(.data(empty))
+        let blank = try LegacyScreenText.recognize(.data(empty))
         precondition(blank.labels.isEmpty)
-        precondition((try? ScreenText.recognize(.data(Data([0,1])))) == nil)
+        precondition((try? LegacyScreenText.recognize(.data(Data([0,1])))) == nil)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         try sample.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -148,12 +163,12 @@ import UniformTypeIdentifiers
         precondition(absent == nil && captured == sample)
         draft.scan(.data(sample), parseSelection: true)
         for _ in 0..<300 where draft.scanning { try await Task.sleep(for: .milliseconds(50)) }
-        precondition(draft.selection?.capturedAt != nil && draft.preview == nil)
+        precondition(draft.selection?.capturedAt != nil)
         draft.selection = nil
         draft.scan(.data(empty), parseSelection: true)
         for _ in 0..<300 where draft.scanning { try await Task.sleep(for: .milliseconds(50)) }
-        precondition(draft.selection == nil && draft.preview?.labels.isEmpty == true)
-        draft.preview = nil
+        precondition(draft.selection?.jpeg.isEmpty == false)
+        draft.selection = nil
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         draft.text = "保留草稿"
@@ -162,15 +177,14 @@ import UniformTypeIdentifiers
         precondition(PanelDrop.accept(board, model: draft))
         precondition(draft.scanning && draft.droppedText == nil)
         draft.cancelScan()
-        precondition(draft.preview == nil && draft.text == "保留草稿")
+        precondition(draft.selection == nil && draft.text == "保留草稿")
         board.clearContents()
         board.writeObjects([file as NSURL])
         precondition(PanelDrop.accept(board, model: draft))
         for _ in 0..<300 where draft.scanning { try await Task.sleep(for: .milliseconds(50)) }
-        precondition(draft.preview != nil && draft.text == "保留草稿")
-        draft.insert("追加文字", append: true)
-        precondition(draft.text == "保留草稿\n追加文字" && draft.preview == nil)
-        draft.insert("替换文字", append: false)
+        precondition(draft.selection != nil && draft.text == "保留草稿")
+        draft.selection = nil
+        draft.text = "替换文字"
         precondition(draft.text == "替换文字")
         board.clearContents()
         board.setString("  明天开会\n", forType: .string)
@@ -194,11 +208,11 @@ import UniformTypeIdentifiers
         precondition(!PanelDrop.accept(board, model: draft))
         precondition(draft.droppedText == rich.string && !draft.imageError.isEmpty)
         let boxes = [
-            ScreenText.LabelBox(text: "2",rect:CGRect(x:0.6,y:0.52,width:0.2,height:0.1)),
-            ScreenText.LabelBox(text: "标题",rect:CGRect(x:0.2,y:0.9,width:0.2,height:0.1)),
-            ScreenText.LabelBox(text: "1",rect:CGRect(x:0.1,y:0.5,width:0.2,height:0.1))
+            LegacyScreenText.LabelBox(text: "2",rect:CGRect(x:0.6,y:0.52,width:0.2,height:0.1)),
+            LegacyScreenText.LabelBox(text: "标题",rect:CGRect(x:0.2,y:0.9,width:0.2,height:0.1)),
+            LegacyScreenText.LabelBox(text: "1",rect:CGRect(x:0.1,y:0.5,width:0.2,height:0.1))
         ]
-        precondition(ScreenText.rows(boxes) == "标题\n1\t2")
+        precondition(LegacyScreenText.rows(boxes) == "标题\n1\t2")
         print("Image, pasteboard and draft checks passed")
     }
 }

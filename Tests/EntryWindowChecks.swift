@@ -89,6 +89,14 @@ struct EntryWindowChecks {
             let newWindow = app.windows.compactMap { $0 as? QuickEntryWindow }.first { $0.isVisible }!
             precondition(newWindow.entry.item.title.isEmpty && newWindow.entry.item.delivery == .both)
             newWindow.close()
+            controller.show()
+            try? await Task.sleep(for: .milliseconds(350))
+            controller.configureAI()
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let panel = app.windows.compactMap({ $0 as? QuickPanel }).first(where: { $0.isVisible }),
+                  let settings = panel.attachedSheet, settings.isVisible else { fatalError("Missing AI settings") }
+            snap(settings, "ai-settings")
+            print("Cloud settings sheet presented")
             print("Quick entry Carbon event, focus, repeated invocation, switching and drafts passed")
             exit(0)
         }

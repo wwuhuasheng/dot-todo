@@ -74,66 +74,90 @@ struct Capture: View {
     @State private var parsing: Task<Void, Never>?
     @State private var requestID = UUID()
 
+    private struct Pending {
+        let input: ModelInput
+        let drop: String?
+        let capturedAt: Date?
+        let base: Date
+    }
+    @State private var pending: Pending?
+    @State private var resumeAfterSettings = false
+    @State private var lastDrop: String?
+
     private func cancelParsing() {
         requestID = UUID()
         parsing?.cancel()
         parsing = nil
+        model.requesting = false
+        pending = nil
     }
 
-    @State private var lastDrop: String?
-
-    private func receive(_ text: String, screenshot: ScreenText? = nil) {
+    private func receive(_ text: String) {
         review = false
-        if text == previousText && previousBase == referenceDay(screenshot?.capturedAt) {
+        if text == previousText && previousBase == referenceDay(nil) {
             cancelParsing()
             if let existing = manual.first(where: { previousIDs.contains($0.id) }) {
                 enter(false)
                 expanded = existing.id
             } else { repeatParse = true }
-        } else { parseDraft(drop: text, screenshot: screenshot) }
+        } else { parseDraft(drop:text) }
     }
 
-    private func parseDraft(drop: String? = nil, screenshot: ScreenText? = nil) {
-        cancelParsing()
-        let original = model.text
-        let text = drop ?? original
+    private func parseDraft(drop: String? = nil) {
+        let text = drop ?? model.text
         guard text.count <= 8000 else {
-            if let screenshot { model.preview = screenshot; return }
             parseMessage = "请将长消息分成每段不超过 8000 字的内容。"
             return
         }
-        let id = requestID
-        let stamp = drop == nil ? model.textCapturedAt : screenshot?.capturedAt
-        let date = referenceDay(stamp)
-        let worker = Task.detached(priority: .userInitiated) {
-            MessageParser.reviewItems(text, base: date, capturedAt: stamp)
+        let stamp = drop == nil ? model.textCapturedAt : nil
+        recognize(Pending(input:.text(text), drop:drop, capturedAt:stamp, base:referenceDay(stamp)))
+    }
+
+    private func recognize(_ request: Pending) {
+        cancelParsing()
+        pending = request
+        guard let config = ModelStore.saved else {
+            model.aiSettings = true
+            return
         }
+        let id = requestID
+        let original = model.text
+        model.requesting = true
+        review = false
         parsing = Task { @MainActor in
-            let results = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: { worker.cancel() }
-            guard id == requestID, !Task.isCancelled else { return }
-            parsing = nil
-            guard original == model.text, model.canImport else { return }
-            if results.isEmpty, let screenshot { model.preview = screenshot; return }
-            // Keep unfinished typing separate from the text being parsed.
-            if let drop, original.isEmpty || original == lastDrop {
-                model.text = drop
-                model.textCapturedAt = stamp
-                lastDrop = drop
+            defer {
+                if id == requestID {
+                    parsing = nil
+                    model.requesting = false
+                }
             }
-            Candidate.merge(results, into: &manual)
-            guard !results.isEmpty else {
-                parseMessage = manual.isEmpty ? "没有识别到明确安排，请试试更具体的文字。" : "没有识别到明确安排。之前的事项仍保留，已取消勾选。"
-                return
+            do {
+                try Task.checkCancellation()
+                let client = try ModelStore.client(config)
+                let results = try await client.recognize(request.input, base:request.base, capturedAt:request.capturedAt)
+                guard id == requestID, !Task.isCancelled, original == model.text else { return }
+                pending = nil
+                if let drop = request.drop, original.isEmpty || original == lastDrop {
+                    model.text = drop
+                    model.textCapturedAt = nil
+                    lastDrop = drop
+                }
+                Candidate.merge(results, into:&manual)
+                guard !results.isEmpty else {
+                    parseMessage = manual.isEmpty ? "没有识别到明确安排，请换一段文字或重新框选。" : "没有识别到新安排，已保留之前的事项。"
+                    return
+                }
+                if case .text(let text) = request.input {
+                    previousIDs = Set(results.map(\.id))
+                    previousText = text
+                    previousBase = request.base
+                }
+                enter(false)
+                expanded = results.count == 1 ? results.first?.id : nil
+            } catch {
+                guard id == requestID, !Task.isCancelled else { return }
+                parseMessage = (error as? ModelProblem ?? .transport).localizedDescription
             }
-            previousIDs = Set(results.map(\.id))
-            previousText = text
-            previousBase = date
-            enter(false)
-            // Show a changed timetable together before opening individual editors.
-            let overview = results.first?.changeSummary != nil || results.first?.recruitmentSummary != nil
-            expanded = overview && results.count > 1 ? nil : results.first?.id
         }
     }
 
@@ -157,15 +181,13 @@ struct Capture: View {
     }
 
     private func escape() {
-        if model.preview != nil { model.preview = nil }
-        else if review { review = false }
+        if review { review = false }
         else if model.scanning { model.cancelScan() }
         else if parsing != nil { cancelParsing() }
         else { close() }
     }
 
     private var height: CGFloat {
-        if model.preview != nil { return 510 }
         if review { return 484 }
         let size = (model.text + " ").boundingRect(with: NSSize(width: 380, height: 210),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -177,12 +199,13 @@ struct Capture: View {
         Menu {
             Button(manual.isEmpty ? "手动添加" : "继续核对（\(manual.count)）") { enter(false) }
             Button("基准日期 · " + base.formatted(date: .numeric, time: .omitted)) { showDate = true }
+            Button("AI 识别设置…") { model.aiSettings = true }
             Button("查看示例") { enter(true) }
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 19))
                 .frame(width: 26, height: 30)
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-         .help("手动添加、基准日期和示例")
+         .help("手动添加、基准日期和 AI 设置")
          .popover(isPresented: $showDate) {
              VStack(alignment: .leading, spacing: 10) {
                  DatePicker("基准日期", selection: Binding(get: { base }, set: { customBase = $0 }), displayedComponents: .date)
@@ -199,7 +222,7 @@ struct Capture: View {
         HStack(alignment: .top, spacing: 16) {
             Image(systemName: "checkmark.circle").font(.system(size: 26, weight: .regular))
                 .foregroundStyle(.secondary).frame(height: 32)
-                .help("\(model.shortcutLabel) 框选屏幕上的安排 · 本机识别")
+                .help("\(model.shortcutLabel) 框选屏幕上的安排 · 云端 AI 识别")
             QuickEditor(model: model, submit: submitText, cancel: escape)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 13) {
@@ -214,7 +237,7 @@ struct Capture: View {
                         Button(action: submitText) {
                             Image(systemName: "arrow.up.circle.fill").font(.system(size: 27))
                                 .foregroundStyle(Theme.accent)
-                        }.keyboardShortcut(.return, modifiers: .command).help("解析事项 · Return")
+                        }.keyboardShortcut(.return, modifiers: .command).help("AI 识别 · Return")
                     }
                 }
             }
@@ -246,9 +269,7 @@ struct Capture: View {
 
     private var panel: some View {
         ZStack {
-            if let preview = model.preview {
-                ScanReview(draft: model, result: preview).id(preview.id)
-            } else if review { reviewPanel }
+            if review { reviewPanel }
             else { input }
         }
         .frame(width: 620, height: height)
@@ -262,7 +283,7 @@ struct Capture: View {
             if model.hovering && model.canImport {
                 ZStack {
                     Rectangle().fill(Theme.canvas)
-                    Label("松开即可识别", systemImage: "text.viewfinder")
+                    Label("松开交给 AI 识别", systemImage: "text.viewfinder")
                         .font(.system(size: 18, weight: .medium))
                 }.allowsHitTesting(false)
             }
@@ -289,7 +310,8 @@ struct Capture: View {
         .onChange(of: model.selection?.id) { _, _ in
             guard let screenshot = model.selection else { return }
             model.selection = nil
-            receive(screenshot.messageText, screenshot: screenshot)
+            recognize(Pending(input:.image(screenshot.jpeg), drop:nil, capturedAt:screenshot.capturedAt,
+                              base:referenceDay(screenshot.capturedAt)))
         }
         .onChange(of: manual.map { $0.identity() }) { _, _ in
             Candidate.refreshDuplicates(&manual)
@@ -307,6 +329,16 @@ struct Capture: View {
         } message: { Text(model.imageError) }
         .onChange(of: model.revealInput) { _, _ in
             if batch == nil { review = false }
+        }
+        .sheet(isPresented: $model.aiSettings, onDismiss: {
+            defer { resumeAfterSettings = false }
+            if resumeAfterSettings, let request = pending { recognize(request) }
+            else { pending = nil }
+        }) {
+            AISettings(pending:pending != nil) { enabled in
+                resumeAfterSettings = enabled
+                model.aiSettings = false
+            }.interactiveDismissDisabled()
         }
         .sheet(isPresented: Binding(get: { batch != nil }, set: { if !$0 { batch = nil } })) {
             if let batch {
@@ -330,8 +362,12 @@ struct Capture: View {
             if !manual.isEmpty { Button("继续核对") { enter(false) } }
             Button("再次追加") { parseDraft(drop: previousText == model.text ? nil : previousText) }
         } message: { Text("再次追加可能重复创建已保存的事项。") }
-        .alert("本机解析", isPresented: Binding(get: { !parseMessage.isEmpty }, set: { if !$0 { parseMessage = "" } })) {
-            Button("知道了") {}
+        .alert("AI 识别", isPresented: Binding(get: { !parseMessage.isEmpty }, set: { if !$0 { parseMessage = "" } })) {
+            if let request = pending {
+                Button("重试") { recognize(request) }
+                Button("AI 识别设置…") { model.aiSettings = true }
+            }
+            Button("关闭", role:.cancel) { pending = nil }
         } message: { Text(parseMessage) }
         .alert("请检查事项", isPresented: Binding(get: { !invalid.isEmpty }, set: { if !$0 { invalid = "" } })) {
             Button("返回修改") {}

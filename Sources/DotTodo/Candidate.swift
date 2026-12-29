@@ -56,6 +56,7 @@ struct Candidate: Identifiable {
         didSet { if oldValue != location { selected = false } }
     }
     var sourceText: String?
+    var aiSummary: String?
     var summarized = false
     var guests: String?
     var periodHint: String?
@@ -67,6 +68,7 @@ struct Candidate: Identifiable {
         didSet { if oldValue != reminderNote { selected = false } }
     }
     var noticeSummary: String? {
+        if let aiSummary { return aiSummary }
         if let recruitmentSummary { return recruitmentSummary }
         if let changeSummary { return changeSummary }
         if let deadlineSummary { return deadlineSummary }

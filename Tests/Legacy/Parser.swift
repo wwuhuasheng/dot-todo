@@ -263,6 +263,150 @@ enum MessageParser {
         if let notice = Recruitment.read(text, base: base, calendar: cal, capturedAt: capturedAt) {
             return notice
         }
+        // Read labelled fields before splitting chat into independent requests.
+        // A paragraph explaining why an event is held often contains other dates
+        // and action words which are not separate commitments.
+        var output: [Candidate] = []
+        func appendChat(_ part: String) {
+            guard !part.isEmpty else { return }
+            output += parseChat(part, base: base, calendar: cal, capturedAt: capturedAt)
+        }
+        if text.contains("时间"), text.contains("地点") {
+            let rows = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: .newlines)
+            var cursor = 0
+            for index in rows.indices where index >= cursor && rows[index].contains("时间") {
+                if Task.isCancelled { return [] }
+                guard let notice = labelledNotice(rows, at: index, lowerBound: cursor, base: base, calendar: cal) else { continue }
+                appendChat(rows[cursor..<notice.range.lowerBound].joined(separator: "\n"))
+                if var item = notice.item {
+                    item.capturedAt = capturedAt
+                    output.append(item)
+                }
+                cursor = notice.range.upperBound
+            }
+            appendChat(rows[cursor...].joined(separator: "\n"))
+        } else {
+            appendChat(text)
+        }
+        Candidate.refreshDuplicates(&output, calendar: cal)
+        return output
+    }
+
+    private static func labelledNotice(_ rows: [String], at index: Int, lowerBound: Int,
+                                       base: Date, calendar: Calendar) -> (range: Range<Int>, item: Candidate?)? {
+        func row(_ i: Int) -> String { rows[i].trimmingCharacters(in: .whitespaces) }
+        func preceding(_ i: Int) -> Int? {
+            var j = i
+            while j > lowerBound {
+                j -= 1
+                if !row(j).isEmpty { return j }
+            }
+            return nil
+        }
+        guard let time = row(index).firstMatch(of: #/^(?:活动|会议|培训|讲座)?时间\s*[:：]\s*(.*)$/#) else { return nil }
+        var field = String(time.1)
+        var end = index + 1
+        // Vision may separate the date, hour and minute across rows.
+        while end < rows.count, end <= index + 3 {
+            let part = row(end)
+            if part.isEmpty { end += 1; continue }
+            guard part.range(of: #"^[0-9０-９:：.年月日号周星期一二三四五六七八九十零两今明后天上下午早晚点分半时（）()～~—至到\s-]+$"#,
+                             options: .regularExpression) != nil else { break }
+            field += " " + part
+            end += 1
+        }
+        guard end < rows.count,
+              let place = row(end).firstMatch(of: #/^(?:活动|会议|培训|讲座)?地点\s*[:：]\s*(.+)$/#) else { return nil }
+        var location = String(place.1)
+        end += 1
+        let audience = #"^(?:面向|参加对象|参会对象|面向对象)\s*[:：]"#
+        if end + 1 < rows.count, row(end + 1).range(of: audience, options: .regularExpression) != nil,
+           row(end).firstMatch(of: #/^[\p{L}0-9-]{1,16}(?:厅|室|楼|馆|场|中心|[0-9])$/#) != nil {
+            location += row(end)
+            end += 1
+        }
+        if end < rows.count, row(end).range(of: audience, options: .regularExpression) != nil {
+            end += 1
+        }
+        var length: (String, Int)?
+        if end < rows.count {
+            let line = normalizeSchedule(row(end))
+            if let value = duration(in: line), value.0 == line {
+                length = value
+                end += 1
+            }
+        }
+        // Only consume a preceding line if it identifies this event. In
+        // particular, don't inherit the sender of an independent chat message.
+        var start = index
+        var title = ""
+        var sender: String?
+        if let last = preceding(index) {
+            var sentence = ""
+            for i in stride(from: last, through: max(lowerBound, last - 7), by: -1) {
+                var line = row(i)
+                if line.isEmpty || (i < last && line.range(of: #"[。！？!?；;]$"#, options: .regularExpression) != nil) { break }
+                if let prefix = line.firstMatch(of: #/^([\p{L}][\p{L}0-9_·-]{0,19})[:：]\s*(.+)$/#), isName(String(prefix.1)) {
+                    if !title.isEmpty && !prefix.2.hasPrefix("为") { break }
+                    sender = String(prefix.1)
+                    line = String(prefix.2)
+                } else if line.contains("：") || line.contains(":") { break }
+                if i == last, let heading = line.firstMatch(of: #/^【([^【】]{2,48})】$/#) {
+                    title = String(heading.1)
+                    start = i
+                    break
+                }
+                sentence = line + sentence
+                if sentence.count > 400 { break }
+                if title.isEmpty, let activity = sentence.firstMatch(of: #/(?:开展|举办|召开|举行|组织)\s*([^，,。；;！？!?]{2,48})(?:[，,](?:现已|已)?取消)?[。！!~～]?$/#) {
+                    title = String(activity.1)
+                    start = i
+                }
+                if sender != nil || line.hasPrefix("为") {
+                    if !title.isEmpty { start = i } else { sender = nil }
+                    break
+                }
+            }
+        }
+        if ["通知","重要通知","温馨提示"].contains(title) { title = "" }
+        if let greeting = preceding(start), row(greeting).range(of: #"^(?:各位|全体|亲爱的).{1,12}(?:好|同学们?)[~～！!:：]*$"#, options: .regularExpression) != nil {
+            start = greeting
+        }
+        if sender == nil, let header = preceding(start), let name = row(header).firstMatch(of: #/^([\p{L}][\p{L}0-9_·-]{0,19})[:：]$/#), isName(String(name.1)) {
+            sender = String(name.1)
+            start = header
+        }
+        if end < rows.count, row(end).firstMatch(of: #/^(?:本次)?(?:活动|会议|讲座|培训)(?:已|现已)?取消了?[。！!]?$/#) != nil {
+            return (start..<(end + 1), nil)
+        }
+        let source = rows[start..<end].joined(separator: "\n")
+        if source.range(of: #"(?:已|现|活动|培训|会议|讲座)取消|(?:取消|不再?|暂停|暂缓)(?:开展|举办|召开|举行|组织)"#, options: .regularExpression) != nil {
+            return (start..<end, nil)
+        }
+        let clock = normalizeSchedule(field)
+            .replacingOccurrences(of: #"\s*:\s*"#, with: ":", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*([~至到—–-])\s*"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: "(?<=" + period + ")\\s+", with: "", options: .regularExpression)
+        var item = activityTime(clock, title: title, event: true, base: base, calendar: calendar)
+        if let (token, minutes) = length, item.note == nil {
+            if (1...1440).contains(minutes), item.minutes == 0 || item.minutes == minutes {
+                item.minutes = minutes
+                if token.contains("约") || token.contains("预计") { item.estimatedMinutes = minutes }
+            } else {
+                item.minutes = 0
+                item.note = "时长无效或有冲突，请重新选择"
+            }
+        }
+        item.location = location == "待定" ? "" : location
+        item.summarized = true
+        item.senderName = sender
+        item.sourceText = source
+        item.uncertain = item.note != nil
+        if item.needsClock { item.periodHint = clock.range(of: period, options: .regularExpression).map { String(clock[$0]) } }
+        return (start..<end, item)
+    }
+
+    private static func parseChat(_ text: String, base: Date, calendar cal: Calendar, capturedAt: Date?) -> [Candidate] {
         var output: [Candidate] = []
         var sender: String?
         var listDay: String?
@@ -316,7 +460,6 @@ enum MessageParser {
             output.append(contentsOf: items)
             sender = nil
         }
-        Candidate.refreshDuplicates(&output, calendar: cal)
         return output
     }
 

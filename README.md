@@ -1,10 +1,10 @@
 # Dot todo
 
-框选屏幕上的中文消息，在 Mac 上识别时间、地点和事项，核对后添加到日历或提醒事项。
+框选屏幕上的消息，用自选的云端 AI 提取时间、地点和事项，核对后添加到日历或提醒事项。
 
-**[下载最新版](https://github.com/wwuhuasheng/dot-todo/releases/latest)** · Apple Silicon · macOS 14+
+**[下载已发布版本](https://github.com/wwuhuasheng/dot-todo/releases/latest)** · Apple Silicon · macOS 14+
 
-下载 `.pkg`，双击安装，从「应用程序」打开 Dot todo。当前开发版未获 Apple 公证，系统可能提示安全确认。
+云端 AI 识别需要 0.9.1 或更高版本。请先核对版本号，再下载 `.pkg`，双击安装，从「应用程序」打开 Dot todo。当前开发版未获 Apple 公证，系统可能提示安全确认。
 
 | 快捷键 | 用途 |
 | --- | --- |
@@ -12,6 +12,8 @@
 | **⌥⇧D** | 快速填写日程或提醒 |
 | **Esc** | 取消框选 |
 
-首次框选时允许录屏，并按系统提示重启。识别在本机完成，确认保存后才写入系统。
+**0.9.1 默认使用 DeepSeek Flash**。在菜单栏「AI 识别设置」填入自己的 [DeepSeek API Key](https://platform.deepseek.com/api_keys)，点击「测试图片」后保存。也可自定义兼容 OpenAI Chat Completions 的视觉模型。首次框选时允许录屏，并按系统提示重启。
+
+框选区域、导入的图片或提交的文字会发送给所选服务，可能产生费用。核对并确认后才写入系统。⌥⇧D 手动填写无需联网或密钥。
 
 [使用与开发](Docs/Guide.md) · [一键发版](https://github.com/wwuhuasheng/dot-todo/actions/workflows/release.yml)

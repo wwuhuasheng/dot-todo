@@ -1,106 +1,18 @@
 import SwiftUI
-import Vision
 import UniformTypeIdentifiers
 import ImageIO
 
 struct ScreenText: Identifiable {
     let id = UUID()
-    let image: CGImage
-    let labels: [LabelBox]
+    let jpeg: Data
     var capturedAt: Date?
-    struct LabelBox {
-        let text: String
-        let rect: CGRect
-    }
-
-    // Vision uses a lower-left origin. Rebuild rows before sorting the labels
-    // within each row, keeping chart and table columns visually separated.
-    private static func lineGroups(_ labels: [LabelBox]) -> [[LabelBox]] {
-        var lines: [[LabelBox]] = []
-        for label in labels.sorted(by: { $0.rect.midY > $1.rect.midY }) {
-            if let first = lines.last?.first,
-               abs(first.rect.midY - label.rect.midY) < min(first.rect.height, label.rect.height) * 0.55 {
-                lines[lines.count - 1].append(label)
-            } else {
-                lines.append([label])
-            }
-        }
-        return lines.map { $0.sorted { $0.rect.minX < $1.rect.minX } }
-    }
-
-    static func rows(_ labels: [LabelBox]) -> String {
-        lineGroups(labels).map { $0.map(\.text).joined(separator: "\t") }.joined(separator: "\n")
-    }
-
-    // Chat captions are smaller than the bubble below them. Avoid attributing
-    // arbitrary headings, clocks or neighbouring columns to the sender.
-    var messageText: String {
-        let groups = Self.lineGroups(labels)
-        var rows = groups.map { $0.map(\.text).joined(separator: "\t") }
-        for index in groups.indices.dropFirst().reversed() {
-            let prev = groups[index - 1]
-            guard prev.count == 1, let above = prev.first, let below = groups[index].first else { continue }
-            let gap = above.rect.minY - below.rect.maxY
-            guard gap >= -below.rect.height * 0.2, gap < below.rect.height * 1.6,
-                  abs(above.rect.minX - below.rect.minX) < 0.065 else { continue }
-            // A clipped form name can produce plausible-looking garbage. Retain
-            // raw labels for OCR inspection but don't use a half-row as the title.
-            if index == groups.count - 1, groups[index].count == 1,
-               below.rect.minY * CGFloat(image.height) <= 3,
-               below.rect.height < above.rect.height * 0.75,
-               above.text.hasSuffix("前填写") {
-                rows[index - 1] += "…"
-                rows[index] = ""
-                continue
-            }
-            // Preserve the sentence when a chat bubble wraps right after a comma.
-            // Only join aligned lines with a similar font and a clear time continuation.
-            if above.text.range(of: "[，,]$", options: .regularExpression) != nil,
-               (0.9...1.1).contains(above.rect.height / below.rect.height),
-               rows[index].range(of: #"^(?:早上|上午|下午|中午|晚上|凌晨|[0-9]{1,2}[:：][0-9]{2}|地点[:：在])"#, options: .regularExpression) != nil {
-                rows[index - 1] += rows[index]
-                rows[index] = ""
-            } else if above.rect.height < below.rect.height * 0.9,
-               above.text.range(of: #"^[\p{L}][\p{L}0-9_·-]{1,11}$"#, options: .regularExpression) != nil,
-               rows[index].range(of: "今天|明天|后天|星期|希望你|请你|麻烦|记得|开会", options: .regularExpression) != nil {
-                rows[index - 1] += "："
-            } else if above.text.range(of: #"(?:希望你|请你|麻烦你|明天|后天|务必|记得|要)$"#, options: .regularExpression) != nil,
-                      rows[index].range(of: #"^(?:今天|明天|后天|\d{1,2}[:：]|[^：:]{1,12}[：:])"#, options: .regularExpression) == nil {
-                rows[index - 1] += rows[index]
-                rows[index] = ""
-            }
-        }
-        return rows.filter { !$0.isEmpty }.joined(separator: "\n")
-    }
-
-    // Group only by horizontal alignment. Geometry alone cannot establish
-    // what a chart series means, so this is an optional, editable view.
-    static func columns(_ labels: [LabelBox]) -> String {
-        var groups: [[LabelBox]] = []
-        for box in labels.sorted(by: { $0.rect.midX < $1.rect.midX }) {
-            if let anchor = groups.last?.first,
-               abs(anchor.rect.midX - box.rect.midX) < min(0.05, max(0.018, anchor.rect.width * 0.55)) {
-                groups[groups.count - 1].append(box)
-            } else {
-                groups.append([box])
-            }
-        }
-        let singles = groups.filter { $0.count == 1 }.flatMap { $0 }
-        var lines = [rows(singles)]
-        for group in groups where group.count > 1 {
-            let ordered = group.sorted { $0.rect.midY < $1.rect.midY }
-            lines.append(ordered.map(\.text).joined(separator: "\t"))
-        }
-        return lines.filter { !$0.isEmpty }.joined(separator: "\n")
-    }
 
     enum Failure: LocalizedError {
-        case invalid, tooLarge, recognition
+        case invalid, tooLarge
         var errorDescription: String? {
             switch self {
             case .invalid: return "无法读取图片，请拖入一张截图或选择图片文件。"
             case .tooLarge: return "图片过大，请缩小截图范围或选择 64 MB 以内的图片。"
-            case .recognition: return "本机识别失败，请尝试更清晰的截图。"
             }
         }
     }
@@ -130,7 +42,7 @@ struct ScreenText: Identifiable {
         return format.date(from: "\(match.1) \(match.2)" + (match.3.map { " " + $0 } ?? ""))
     }
 
-    static func recognize(_ input: Input, capturedAt: Date? = nil) throws -> ScreenText {
+    static func prepare(_ input: Input, capturedAt: Date? = nil) throws -> ScreenText {
         var stamp = capturedAt
         let data: Data
         switch input {
@@ -146,22 +58,16 @@ struct ScreenText: Identifiable {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 4096
+                kCGImageSourceThumbnailMaxPixelSize: 2560
               ] as CFDictionary) else { throw Failure.invalid }
         try Task.checkCancellation()
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
-        request.usesLanguageCorrection = true
-        do {
-            try VNImageRequestHandler(cgImage: image).perform([request])
-        } catch { throw Failure.recognition }
-        try Task.checkCancellation()
-        let labels = (request.results ?? []).compactMap { result -> LabelBox? in
-            guard let text = result.topCandidates(1).first?.string, !text.isEmpty else { return nil }
-            return LabelBox(text: text, rect: result.boundingBox)
-        }
-        return ScreenText(image: image, labels: labels, capturedAt: stamp)
+        // Re-encode only the visible pixels. Never forward the original file or its metadata.
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw Failure.invalid }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw Failure.invalid }
+        return ScreenText(jpeg: bytes as Data, capturedAt: stamp)
     }
 }
 
@@ -176,12 +82,13 @@ final class Draft: ObservableObject {
     @Published var saving = false
     @Published var droppedText: String?
     @Published var selection: ScreenText?
-    @Published var preview: ScreenText?
+    @Published var aiSettings = false
+    @Published var requesting = false
     @Published var imageError = ""
     @Published private(set) var scanning = false
     @Published var hovering = false
     @Published var revealInput = UUID()
-    var canImport: Bool { !saving && !scanning && preview == nil && imageError.isEmpty }
+    var canImport: Bool { !saving && !scanning && !requesting && !aiSettings && imageError.isEmpty }
     private var job: Task<Void, Never>?
     private var ticket = UUID()
 
@@ -196,7 +103,7 @@ final class Draft: ObservableObject {
         guard canImport else { return }
         let capturedAt = parseSelection ? Date() : nil
         let id = begin()
-        recognize(input, id: id, parseSelection: parseSelection, capturedAt: capturedAt)
+        prepare(input, id: id, capturedAt: capturedAt)
     }
 
     private func begin() -> UUID {
@@ -205,8 +112,8 @@ final class Draft: ObservableObject {
         return ticket
     }
 
-    private func recognize(_ input: ScreenText.Input, id: UUID, parseSelection: Bool = false, capturedAt: Date? = nil) {
-        let worker = Task.detached(priority: .userInitiated) { try ScreenText.recognize(input, capturedAt: capturedAt) }
+    private func prepare(_ input: ScreenText.Input, id: UUID, capturedAt: Date? = nil) {
+        let worker = Task.detached(priority: .userInitiated) { try ScreenText.prepare(input, capturedAt: capturedAt) }
         job = Task { [weak self] in
             let result = await withTaskCancellationHandler {
                 await worker.result
@@ -216,8 +123,7 @@ final class Draft: ObservableObject {
             self.job = nil
             switch result {
             case .success(let value):
-                if parseSelection && !value.labels.isEmpty { self.selection = value }
-                else { self.preview = value }
+                self.selection = value
             case .failure(let error):
                 self.imageError = (error as? ScreenText.Failure ?? .invalid).localizedDescription
             }
@@ -246,19 +152,11 @@ final class Draft: ObservableObject {
                     self.imageError = "截图传输失败，请将已保存的图片拖入浮窗。"
                     return
                 }
-                self.recognize(.data(data), id: id, capturedAt: ScreenText.screenshotDate(url))
+                self.prepare(.data(data), id: id, capturedAt: ScreenText.screenshotDate(url))
             }
         }
     }
 
-    func insert(_ value: String, append: Bool) {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        let stamp = append && !text.isEmpty ? nil : preview?.capturedAt
-        text = append && !text.isEmpty ? text + (text.hasSuffix("\n") ? "" : "\n") + value : value
-        textCapturedAt = stamp
-        preview = nil
-    }
 }
 
 @MainActor enum PanelDrop {
@@ -306,108 +204,5 @@ final class Draft: ObservableObject {
             model.imageError = ScreenText.Failure.invalid.localizedDescription
         }
         return false
-    }
-}
-
-struct ScanReview: View {
-    @ObservedObject var draft: Draft
-    let result: ScreenText
-    @State private var rowText: String
-    @State private var columnText: String
-    @State private var byColumn = false
-    private var value: String { byColumn ? columnText : rowText }
-    @State private var copied: String?
-    @State private var zoom = false
-    @State private var outline = false
-
-    init(draft: Draft, result: ScreenText) {
-        self.draft = draft
-        self.result = result
-        _rowText = State(initialValue: ScreenText.rows(result.labels))
-        _columnText = State(initialValue: ScreenText.columns(result.labels))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: "text.viewfinder").font(.title2.weight(.semibold)).foregroundStyle(Theme.accent)
-                Text("截图识别").font(.system(size: 19, weight: .semibold)).foregroundStyle(Theme.ink)
-                Spacer()
-                if !result.labels.isEmpty {
-                    Toggle("标出文字", isOn: $outline).toggleStyle(.checkbox)
-                }
-                Button { zoom.toggle() } label: {
-                    Label(zoom ? "适应窗口" : "放大原图", systemImage: zoom ? "minus.magnifyingglass" : "plus.magnifyingglass")
-                }.buttonStyle(.plain).foregroundStyle(Theme.accent).padding(.leading, 10)
-                    .padding(.trailing, PanelCloseButton.reservedWidth)
-            }
-            GeometryReader { frame in
-                let ratio = CGFloat(result.image.width) / CGFloat(result.image.height)
-                let width = min(frame.size.width, frame.size.height * ratio) * (zoom ? 2.5 : 1)
-                ScrollView([.vertical, .horizontal]) {
-                    Image(decorative: result.image, scale: 1)
-                        .resizable()
-                        .frame(width: width, height: width / ratio)
-                        .overlay {
-                            if outline {
-                                Canvas { context, size in
-                                    for label in result.labels {
-                                        let box = label.rect
-                                        let rect = CGRect(x: box.minX * size.width, y: (1 - box.maxY) * size.height,
-                                                          width: box.width * size.width, height: box.height * size.height)
-                                        context.stroke(Path(rect.insetBy(dx: -1, dy: -1)), with: .color(Theme.accent), lineWidth: 1.5)
-                                    }
-                                }.allowsHitTesting(false)
-                            }
-                        }
-                        .frame(minWidth: frame.size.width, minHeight: frame.size.height)
-                }
-            }
-            .frame(height: 176)
-            .background(Theme.line.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            HStack {
-                Text("识别文字").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.ink)
-                Button {
-                    let board = NSPasteboard.general
-                    board.clearContents()
-                    copied = board.setString(value, forType: .string) ? value : nil
-                } label: {
-                    Label(copied == value ? "已复制" : "复制", systemImage: copied == value ? "checkmark" : "doc.on.doc")
-                        .font(.callout)
-                }.buttonStyle(.plain).foregroundStyle(Theme.accent)
-                    .disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("将当前排版的文字复制到系统剪贴板")
-                Spacer()
-                if result.labels.count > 1 {
-                    Picker("排列方式", selection: $byColumn) {
-                        Text("按行").tag(false)
-                        Text("按列").tag(true)
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 142)
-                }
-            }
-            TextEditor(text: byColumn ? $columnText : $rowText)
-                .font(.system(size: 14, design: byColumn ? .monospaced : .default)).lineSpacing(4)
-                .scrollContentBackground(.hidden)
-                .padding(10).background(Theme.paper, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
-                .accessibilityLabel("识别文字")
-            Text(result.labels.isEmpty ? "没有识别到文字。可对照原图手动填写，或重新框选。" :
-                 byColumn ? "按横向位置分组，从下往上排列。请核对标签与数值的对应关系。" :
-                 "可直接修改文字。图表可切换到按列查看，图形含义需自行核对。")
-                .font(.callout).foregroundStyle(Theme.muted)
-            HStack {
-                Button("取消") { draft.preview = nil }.keyboardShortcut(.cancelAction).buttonStyle(.plain).foregroundStyle(Theme.muted)
-                Spacer()
-                if !draft.text.isEmpty {
-                    Button("替换草稿", role: .destructive) { draft.insert(value, append: false) }.buttonStyle(ActionStyle())
-                        .disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Button(draft.text.isEmpty ? "填入草稿" : "追加到草稿") { draft.insert(value, append: true) }
-                    .keyboardShortcut(.return, modifiers: .command).buttonStyle(ActionStyle(primary: true))
-                    .disabled(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }.padding(24).frame(width: 620, height: 510)
-            .tint(Theme.accent)
     }
 }
