@@ -66,7 +66,7 @@ private final class MockService: URLProtocol {
             precondition((payload["response_format"] as? [String:String])?["type"] == "json_object")
             precondition((payload["thinking"] as? [String:String])?["type"] == "disabled")
             precondition(payload["enable_thinking"] == nil && payload["max_tokens"] as? Int == 8192)
-            let parsed = try await deepSeek.recognize(input,base:stamp,zone:zone,session:session)
+            let parsed = try await deepSeek.recognize(input,base:stamp,zone:zone,session:session).rows
             precondition(parsed.count == 1 && parsed[0].title == "行前培训")
         }
         var root = ModelConfiguration.deepSeek
@@ -78,13 +78,13 @@ private final class MockService: URLProtocol {
         let qwen = try CloudRecognition(configuration:custom,key:"FAKE").request(.text("测试"),base:stamp,capturedAt:nil,zone:zone)
         let q = try JSONSerialization.jsonObject(with:qwen.httpBody!) as! [String:Any]
         precondition(q["response_format"] != nil && q["enable_thinking"] as? Bool == false)
-        let rows = try await ai.recognize(.image(picture),base:stamp,capturedAt:stamp,zone:zone,session:session)
+        let rows = try await ai.recognize(.image(picture),base:stamp,capturedAt:stamp,zone:zone,session:session).rows
         precondition(rows.count == 1 && rows[0].cleanTitle == "行前培训" && rows[0].delivery == .both)
         precondition(rows[0].start == calendar.date(from:DateComponents(year:2026,month:12,day:30,hour:13)))
         precondition(rows[0].capturedAt == stamp && rows[0].senderName == "小林" && rows[0].location == "图书馆报告厅")
         precondition(rows[0].noticeSummary == "参加行前培训。" && !rows[0].included && rows[0].issue == nil)
         func decode(_ text: String) throws -> [Candidate] {
-            try CloudRecognition.review(MockService.response(text),base:stamp,capturedAt:stamp,zone:zone)
+            try CloudRecognition.review(MockService.response(text),base:stamp,capturedAt:stamp,zone:zone).rows
         }
         let multiple = try decode(#"{"items":[{"title":"考试","date":"2026-12-31"},{"title":"交作业","kind":"reminder"},{"title":"实践","allDay":true,"date":"2027-01-10","lastDate":"2027-01-13"},{"title":"分享会","date":"2026-12-31","time":"09:05","minutes":75},{"title":"旧会议","date":"2026-12-20","time":"09:05"}]}"#)
         precondition(multiple[0].missingClock && multiple[0].issue != nil)
@@ -100,6 +100,14 @@ private final class MockService: URLProtocol {
                     #"{"items":[{"title":"会议","allDay":true,"time":"09:00"}]}"#] {
             precondition((try? decode(raw)) == nil)
         }
+        let mixedJSON = #"{"items":[{"title":"会议","date":"2027-01-05","time":"09:05"},{"title":"日期无效","date":"2027-02-29"},{"title":"字段类型错误","minutes":"约一小时"},null,{"title":"交作业","kind":"reminder"},{"title":"会议","date":"2027-01-05","time":"09:05"}]}"#
+        let report = try CloudRecognition.review(MockService.response(mixedJSON),base:stamp,capturedAt:stamp,zone:zone)
+        precondition(report.skipped == [2,3,4])
+        let mixed = report.rows
+        precondition(mixed.map(\.title) == ["会议","交作业","会议"])
+        precondition(mixed[2].duplicate && mixed.allSatisfy { !$0.included })
+        let excessive = Array(repeating:MockService.event,count:41).joined(separator:",")
+        precondition((try? decode("{\"items\":[\(excessive)]}")) == nil)
         let repeated = try decode("{\"items\":[\(MockService.event),\(MockService.event)]}")
         precondition(repeated[1].duplicate)
         for (path,error) in [("401",ModelProblem.http(401)),("402",.http(402)),("429",.http(429)),("400",.unsupported),("500",.http(500)),("timeout",.transport)] {

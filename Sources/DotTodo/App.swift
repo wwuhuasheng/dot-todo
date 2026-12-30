@@ -23,6 +23,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var entryItem: NSMenuItem!
     private var entryWindow: QuickEntryWindow?
     private var restorePanel = false
+    private var setupItem: NSMenuItem!
+    private var backupItem: NSMenuItem!
+    private var resetCaptureItem: NSMenuItem!
     private var captureItem: NSMenuItem!
     private var configuring = false
     private var handler: EventHandlerRef?
@@ -52,9 +55,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(withTitle: "Dot todo " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""), action: nil, keyEquivalent: "")
         captureItem = menu.addItem(withTitle: "", action: #selector(selectRegion), keyEquivalent: "")
         captureItem.target = self
-        if RegionCapture.shortcutID != nil {
-            menu.addItem(withTitle: "备用框选（需录屏权限）", action: #selector(backupRegion), keyEquivalent: "").target = self
-        }
+        backupItem = menu.addItem(withTitle:"备用框选（需录屏权限）", action:#selector(backupRegion), keyEquivalent:"")
+        backupItem.target = self
         entryItem = menu.addItem(withTitle: "", action: #selector(quickEntry), keyEquivalent: "")
         entryItem.target = self
         refreshShortcut()
@@ -67,6 +69,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if handler == nil { option.action = nil }
         }
         settings.submenu = choices
+        let mode = menu.addItem(withTitle:"框选方式", action:nil, keyEquivalent:"")
+        let modes = NSMenu()
+        setupItem = modes.addItem(withTitle:"", action:#selector(setupRegion), keyEquivalent:"")
+        setupItem.target = self
+        resetCaptureItem = modes.addItem(withTitle:"恢复系统录屏框选", action:#selector(resetRegion), keyEquivalent:"")
+        resetCaptureItem.target = self
+        mode.submenu = modes
+        updateCaptureMenu()
         menu.addItem(withTitle: "AI 识别设置…", action: #selector(configureAI), keyEquivalent: "").target = self
         menu.addItem(withTitle: "显示输入框",
                      action: #selector(show), keyEquivalent: "").target = self
@@ -128,6 +138,63 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
               draft?.canImport != false else { return }
         show()
         draft?.aiSettings = true
+    }
+
+    private func updateCaptureMenu() {
+        let bound = RegionCapture.shortcutID != nil
+        backupItem.isHidden = !bound
+        resetCaptureItem.isHidden = !bound
+        setupItem.title = bound ? "重新测试并绑定快捷指令…" : "测试并绑定快捷指令…"
+    }
+
+    @objc private func resetRegion() {
+        guard !configuring, picker == nil else { return }
+        UserDefaults.standard.removeObject(forKey:RegionCapture.preference)
+        updateCaptureMenu()
+    }
+
+    @objc private func setupRegion() {
+        guard !configuring, picker == nil, window?.attachedSheet == nil,
+              entryWindow?.busy != true, draft?.canImport != false else { return }
+        configuring = true
+        Task { @MainActor in
+            defer { configuring = false; picker = nil }
+            let alert = NSAlert()
+            alert.messageText = "测试「Dot todo 框选」"
+            alert.informativeText = "请确认这是你创建的指令，且仅包含「截屏 → 交互 → 自定义」。测试时请拖选一小块区域。Dot todo 不会上传测试图片，通过后可绑定到 " + shortcut.current.label + "。"
+            alert.addButton(withTitle:"开始测试")
+            alert.addButton(withTitle:"取消")
+            NSApp.activate()
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let result = NSAlert()
+            do {
+                let id = try await Task.detached { try CaptureShortcutSetup.discover() }.value
+                let selection = RegionCapture(shortcutID:id)
+                picker = selection
+                let data: Data? = try await withCheckedThrowingContinuation { continuation in
+                    do {
+                        try selection.start { continuation.resume(with:$0) }
+                    } catch { continuation.resume(throwing:error) }
+                }
+                try await Task.detached { try CaptureShortcutSetup.validate(data) }.value
+                let confirm = NSAlert()
+                confirm.messageText = "刚才是否只框选了指定区域？"
+                confirm.informativeText = "收到了可读取的图片。如果没有手动拖选，或截取了整个窗口，请取消并检查指令。绑定后，正常框选的图片将发送给配置的 AI 服务。"
+                confirm.addButton(withTitle:"取消")
+                confirm.addButton(withTitle:"确认绑定")
+                NSApp.activate()
+                guard confirm.runModal() == .alertSecondButtonReturn else { return }
+                UserDefaults.standard.set(id.uuidString,forKey:RegionCapture.preference)
+                updateCaptureMenu()
+                result.messageText = "已绑定 " + shortcut.current.label
+                result.informativeText = "可在菜单栏「框选方式」中恢复原设置。"
+            } catch {
+                result.messageText = "框选方式保持不变"
+                result.informativeText = error is RegionCapture.Failure ? "快捷指令执行失败，请在系统「快捷指令」中单独运行检查。" : error.localizedDescription
+            }
+            NSApp.activate()
+            result.runModal()
+        }
     }
 
     @objc func selectRegion() { startRegion(using: RegionCapture.shortcutID) }

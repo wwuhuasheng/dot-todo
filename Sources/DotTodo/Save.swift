@@ -15,6 +15,12 @@ struct Destination: Identifiable, Equatable, Sendable {
 }
 
 extension Candidate {
+    func matchesEvent(title: String, start other: Date, allDay otherAllDay: Bool) -> Bool {
+        guard event, allDay == otherAllDay,
+              cleanTitle.caseInsensitiveCompare(title.trimmingCharacters(in:.whitespacesAndNewlines)) == .orderedSame else { return false }
+        return Calendar.current.isDate(start, equalTo:other, toGranularity:allDay ? .day : .minute)
+    }
+
     var minuteStart: Date { Calendar.current.dateInterval(of: .minute, for: start)?.start ?? start }
 
     func validation(at now: Date) -> String? {
@@ -81,6 +87,7 @@ extension Candidate {
 
 protocol SaveService: Sendable {
     func destinations(event: Bool) async throws -> [Destination]
+    func hasEvent(_ item: Candidate, in destination: Destination) async -> Bool
     func write(_ item: Candidate, to destination: Destination) async throws
 }
 
@@ -113,6 +120,19 @@ actor SystemStore: SaveService {
         let targets = store.calendars(for: kind).filter(\.allowsContentModifications)
         guard !targets.isEmpty else { throw SaveProblem.missing }
         return targets.map(Destination.from).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    // Restrict the lookup to the chosen calendar and the candidate's start day.
+    func hasEvent(_ item: Candidate, in destination: Destination) -> Bool {
+        guard item.event, EKEventStore.authorizationStatus(for:.event) == .fullAccess,
+              let calendar = store.calendar(withIdentifier:destination.id),
+              Destination.from(calendar) == destination,
+              let day = Calendar.current.dateInterval(of:.day, for:item.start) else { return false }
+        let predicate = store.predicateForEvents(withStart:day.start, end:day.end, calendars:[calendar])
+        return store.events(matching:predicate).contains { existing in
+            guard let start = existing.startDate, let title = existing.title else { return false }
+            return item.matchesEvent(title:title, start:start, allDay:existing.isAllDay)
+        }
     }
 
     func write(_ item: Candidate, to destination: Destination) throws {
@@ -228,8 +248,15 @@ actor SystemStore: SaveService {
         return duplicates
     }
 
+    @Published private(set) var existing: [UUID:Destination] = [:]
+    @Published var approved: [UUID:Destination] = [:]
+    func needsDuplicateApproval(_ item: Candidate) -> Bool {
+        guard let target = destination(for:item) else { return false }
+        return existing[item.id] == target && approved[item.id] != target
+    }
+
     var ready: Bool {
-        !needsDuration && !loading && !submitting && !finished && writableCount > 0 && conflicts.isEmpty &&
+        !needsDuration && !loading && !submitting && !finished && writableCount > 0 && conflicts.isEmpty && !items.contains(where:needsDuplicateApproval) &&
         items.allSatisfy { errors[$0.event] != nil || destination(for: $0) != nil }
     }
 
@@ -239,6 +266,18 @@ actor SystemStore: SaveService {
         let destinations = Dictionary(uniqueKeysWithValues: items.compactMap { item in
             destination(for: item).map { (item.id, $0) }
         })
+        // Finish every lookup before writing either half of a combined item.
+        var matches: [UUID:Destination] = [:]
+        for item in items where item.event {
+            if let target = destinations[item.id], await service.hasEvent(item, in:target) {
+                matches[item.id] = target
+            }
+        }
+        existing = matches
+        guard !Task.isCancelled, !items.contains(where:needsDuplicateApproval) else {
+            submitting = false
+            return
+        }
         for item in items {
             defer { completed += 1 }
             if let problem = item.validation(at: Date()) ?? errors[item.event] {
@@ -315,6 +354,9 @@ struct SaveSheet: View {
                 ProgressView("正在保存 · \(batch.completed) / \(batch.items.count)",
                              value: Double(batch.completed), total: Double(batch.items.count))
             }
+            if batch.items.contains(where:batch.needsDuplicateApproval) {
+                Text("日历已有同名同时间的日程，本次尚未写入。请核对标记项。").foregroundStyle(Theme.warning)
+            }
             if !batch.conflicts.isEmpty {
                 Text("相同事项指向同一目标，请返回核对或选择不同位置。").foregroundStyle(Theme.warning)
             }
@@ -342,6 +384,12 @@ struct SaveSheet: View {
                                 Text("请选择").tag(String?.none)
                                 ForEach(options) { option in Text(option.name).tag(Optional(option.id)) }
                             }
+                        }
+                        if !batch.finished, let target = batch.destination(for:item), batch.existing[item.id] == target {
+                            Toggle("日历已有同名同时间的日程，仍要添加", isOn:Binding(
+                                get:{ batch.approved[item.id] == target },
+                                set:{ batch.approved[item.id] = $0 ? target : nil }
+                            )).foregroundStyle(Theme.warning)
                         }
                         Divider()
                     }

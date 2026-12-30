@@ -66,6 +66,7 @@ struct Capture: View {
         if !demo && manual.isEmpty { add() }
     }
 
+    @State private var skipped: [Int] = []
     @State private var parseMessage = ""
     @State private var previousText = ""
     @State private var previousIDs: Set<UUID> = []
@@ -134,8 +135,14 @@ struct Capture: View {
             do {
                 try Task.checkCancellation()
                 let client = try ModelStore.automaticClient(config)
-                let results = try await client.recognize(request.input, base:request.base, capturedAt:request.capturedAt)
+                let response = try await client.recognize(request.input, base:request.base, capturedAt:request.capturedAt)
                 guard id == requestID, !Task.isCancelled, original == model.text else { return }
+                let results = response.rows
+                guard !results.isEmpty else {
+                    parseMessage = "没有识别到明确安排。可重试或修改输入。"
+                    return
+                }
+                skipped = response.skipped
                 pending = nil
                 if let drop = request.drop, original.isEmpty || original == lastDrop {
                     model.text = drop
@@ -143,10 +150,6 @@ struct Capture: View {
                     lastDrop = drop
                 }
                 Candidate.merge(results, into:&manual)
-                guard !results.isEmpty else {
-                    parseMessage = manual.isEmpty ? "没有识别到明确安排，请换一段文字或重新框选。" : "没有识别到新安排，已保留之前的事项。"
-                    return
-                }
                 if case .text(let text) = request.input {
                     previousIDs = Set(results.map(\.id))
                     previousText = text
@@ -252,6 +255,16 @@ struct Capture: View {
 
     private var reviewPanel: some View {
         VStack(spacing: 13) {
+            if !demo && !skipped.isEmpty {
+                HStack {
+                    Label("已跳过 \(skipped.count) 条格式异常的结果，请对照原文补充", systemImage:"exclamationmark.triangle")
+                        .foregroundStyle(Theme.warning)
+                        .help("AI 返回的第 " + skipped.map(String.init).joined(separator:"、") + " 条")
+                    Spacer()
+                    Button("手动补充") { add() }
+                    Button("关闭提示", systemImage:"xmark") { skipped = [] }.labelStyle(.iconOnly)
+                }.font(.callout)
+            }
             cards
             Divider()
             HStack(spacing: 12) {

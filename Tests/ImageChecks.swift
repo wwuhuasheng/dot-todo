@@ -168,6 +168,19 @@ import UniformTypeIdentifiers
             _ = try RegionCapture.readSelection(file, shortcutStatus: 1)
             preconditionFailure("Failed shortcut must never forward partial output")
         } catch RegionCapture.Failure.shortcutFailed {}
+        let id = UUID()
+        let line = "Dot todo 框选 (\(id.uuidString))"
+        let found = try CaptureShortcutSetup.identifier(in:"其他 (\(UUID()))\n" + line + "\n")
+        precondition(found == id)
+        for invalid in [line + "\n" + line, "旧" + line, "Dot todo 框选 (not-uuid)"] {
+            precondition((try? CaptureShortcutSetup.identifier(in:invalid)) == nil)
+        }
+        try CaptureShortcutSetup.validate(sample)
+        for invalid in [nil, Data(), Data([1,2,3])] as [Data?] {
+            do { try CaptureShortcutSetup.validate(invalid); fatalError("Invalid screenshot bound") }
+            catch {}
+        }
+        print("Shortcut discovery, ambiguity and local validation passed")
         print("Shortcut capture output, cancel and failed output checks passed")
         draft.scan(.data(sample), parseSelection: true)
         for _ in 0..<300 where draft.scanning { try await Task.sleep(for: .milliseconds(50)) }

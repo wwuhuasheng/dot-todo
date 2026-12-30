@@ -2,6 +2,8 @@ import Foundation
 import EventKit
 
 @MainActor final class FakeStore: SaveService {
+    var existing = Set<UUID>()
+    func hasEvent(_ item: Candidate, in destination: Destination) async -> Bool { existing.contains(item.id) }
     var denied = Set<Bool>()
     var choices = [Destination(id: "test", name: "测试"), Destination(id: "another", name: "其他")]
     var requested: [Bool] = []
@@ -27,6 +29,22 @@ import EventKit
         let store = FakeStore()
         let future = Date().addingTimeInterval(86400)
         let event = Candidate(title: "会议", event: true, start: future, minutes: 30, selected: true)
+        precondition(event.matchesEvent(title:" 会议 ",start:event.minuteStart,allDay:false))
+        precondition(!event.matchesEvent(title:"会议",start:event.minuteStart.addingTimeInterval(60),allDay:false))
+        precondition(!event.matchesEvent(title:"会议",start:event.start,allDay:true))
+        let duplicateStore = FakeStore()
+        var combined = event
+        combined.alsoSave = true
+        duplicateStore.existing = [combined.id]
+        let duplicateBatch = Batch([combined],service:duplicateStore)
+        await duplicateBatch.load()
+        for row in duplicateBatch.items { duplicateBatch.targets[row.id] = "test" }
+        await duplicateBatch.submit()
+        precondition(duplicateStore.attempts.isEmpty && !duplicateBatch.ready && !duplicateBatch.finished)
+        duplicateBatch.approved[combined.id] = duplicateStore.choices[0]
+        await duplicateBatch.submit()
+        precondition(duplicateBatch.finished && duplicateStore.attempts.count == 2)
+        print("Calendar duplicate preflight and combined save passed")
         var task = Candidate(title: "待办", selected: true)
         precondition(task.due == nil)
         task.dated = true

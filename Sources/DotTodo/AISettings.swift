@@ -166,9 +166,10 @@ struct AISettings: View {
                 }
                 let client = try ModelStore.client(cleaned, typed:key)
                 let date = Date()
-                let rows = try await client.recognize(sample(image), base:date)
+                let response = try await client.recognize(sample(image), base:date)
+                let rows = response.rows
                 try Task.checkCancellation()
-                guard rows.count == 1, !rows[0].needsClock, !rows[0].needsDay,
+                guard response.skipped.isEmpty, rows.count == 1, !rows[0].needsClock, !rows[0].needsDay,
                       let tomorrow = Calendar.current.date(byAdding:.day,value:1,to:date),
                       Calendar.current.isDate(rows[0].start, inSameDayAs:tomorrow),
                       Calendar.current.component(.hour,from:rows[0].start) == 9,

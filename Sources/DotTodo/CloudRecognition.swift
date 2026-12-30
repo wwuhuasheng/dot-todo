@@ -128,7 +128,7 @@ struct CloudRecognition {
     }
 
     func recognize(_ input: ModelInput, base: Date, capturedAt: Date? = nil, zone: TimeZone = .current,
-                   session: URLSession? = nil) async throws -> [Candidate] {
+                   session: URLSession? = nil) async throws -> Review {
         try Task.checkCancellation()
         let req = try request(input, base:base, capturedAt:capturedAt, zone:zone)
         do {
@@ -158,8 +158,18 @@ struct CloudRecognition {
         let choices: [Choice]
     }
 
+    struct Review {
+        let rows: [Candidate]
+        let skipped: [Int]
+    }
+
     private struct ResultList: Decodable {
-        let items: [Item]
+        // Consume one JSON element even if a field has the wrong type.
+        struct Element: Decodable {
+            let item: Item?
+            init(from decoder: Decoder) throws { item = try? Item(from: decoder) }
+        }
+        let items: [Element]
         struct Item: Decodable {
             let title: String
             let kind, date, time, lastDate, location, sender, summary, evidence, warning: String?
@@ -168,7 +178,7 @@ struct CloudRecognition {
         }
     }
 
-    static func review(_ data: Data, base: Date, capturedAt: Date?, zone: TimeZone) throws -> [Candidate] {
+    static func review(_ data: Data, base: Date, capturedAt: Date?, zone: TimeZone) throws -> Review {
         let decoder = JSONDecoder()
         guard data.count <= 2_000_000, let choice = try? decoder.decode(Response.self, from:data).choices.first
         else { throw ModelProblem.invalid }
@@ -194,7 +204,7 @@ struct CloudRecognition {
             guard let s = value(s), let d = formatter.date(from:s), formatter.string(from:d) == s else { return nil }
             return d
         }
-        var rows = try result.items.map { raw -> Candidate in
+        func candidate(_ raw: ResultList.Item) throws -> Candidate {
             guard let title = value(raw.title), title.count <= 160 else { throw ModelProblem.invalid }
             let day = date(raw.date)
             let allDay = raw.allDay == true
@@ -237,7 +247,17 @@ struct CloudRecognition {
             row.uncertain = row.note != nil
             return row
         }
+        var rows: [Candidate] = []
+        var skipped: [Int] = []
+        for (index, element) in result.items.enumerated() {
+            guard let raw = element.item, let row = try? candidate(raw) else {
+                skipped.append(index + 1)
+                continue
+            }
+            rows.append(row)
+        }
+        guard !rows.isEmpty || skipped.isEmpty else { throw ModelProblem.invalid }
         Candidate.refreshDuplicates(&rows, calendar:cal)
-        return rows
+        return Review(rows:rows, skipped:skipped)
     }
 }
