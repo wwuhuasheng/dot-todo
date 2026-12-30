@@ -52,6 +52,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(withTitle: "Dot todo " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""), action: nil, keyEquivalent: "")
         captureItem = menu.addItem(withTitle: "", action: #selector(selectRegion), keyEquivalent: "")
         captureItem.target = self
+        if RegionCapture.shortcutID != nil {
+            menu.addItem(withTitle: "备用框选（需录屏权限）", action: #selector(backupRegion), keyEquivalent: "").target = self
+        }
         entryItem = menu.addItem(withTitle: "", action: #selector(quickEntry), keyEquivalent: "")
         entryItem.target = self
         refreshShortcut()
@@ -127,21 +130,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         draft?.aiSettings = true
     }
 
-    @objc func selectRegion() {
+    @objc func selectRegion() { startRegion(using: RegionCapture.shortcutID) }
+    @objc private func backupRegion() { startRegion(using: nil) }
+
+    private func startRegion(using shortcutID: UUID?) {
         guard !configuring, picker == nil, entryWindow?.busy != true else { return }
         guard window?.attachedSheet == nil, draft?.canImport != false else {
             NSApp.activate()
             window?.makeKeyAndOrderFront(nil)
             return
         }
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+        guard shortcutID != nil || CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             show()
             draft?.imageError = "请在「系统设置 → 隐私与安全性 → 录屏与系统录音」允许 Dot todo 后重新打开。若已开启仍提示，移除旧的 Dot todo 条目，再添加当前版本。"
             return
         }
         let restoreEntry = entryWindow?.isVisible == true
         entryWindow?.orderOut(nil)
-        let selection = RegionCapture()
+        let selection = RegionCapture(shortcutID: shortcutID)
         picker = selection
         let restore = window?.isVisible == true
         let wasKey = window?.isKeyWindow == true
@@ -159,6 +165,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 case .success(.some(let bytes)):
                     self.show()
                     self.draft?.scan(.data(bytes), parseSelection: true)
+                case .failure(RegionCapture.Failure.shortcutFailed):
+                    self.show()
+                    self.draft?.imageError = "无法运行「Dot todo 框选」。请在快捷指令中检查该指令，或在菜单栏选「备用框选」。"
                 case .failure:
                     self.show()
                     self.draft?.imageError = "未能读取框选区域，请缩小范围再试。"

@@ -161,6 +161,14 @@ import UniformTypeIdentifiers
         let absent = try RegionCapture.readSelection(cancelled)
         let captured = try RegionCapture.readSelection(file)
         precondition(absent == nil && captured == sample)
+        let shortcutBytes = try RegionCapture.readSelection(file, shortcutStatus: 0)
+        let escaped = try RegionCapture.readSelection(cancelled, shortcutStatus: 0)
+        precondition(shortcutBytes == sample && escaped == nil)
+        do {
+            _ = try RegionCapture.readSelection(file, shortcutStatus: 1)
+            preconditionFailure("Failed shortcut must never forward partial output")
+        } catch RegionCapture.Failure.shortcutFailed {}
+        print("Shortcut capture output, cancel and failed output checks passed")
         draft.scan(.data(sample), parseSelection: true)
         for _ in 0..<300 where draft.scanning { try await Task.sleep(for: .milliseconds(50)) }
         precondition(draft.selection?.capturedAt != nil)

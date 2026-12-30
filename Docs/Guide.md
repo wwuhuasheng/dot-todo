@@ -19,6 +19,18 @@ DeepSeek 识别图片使用[官方图像理解接口](https://api-docs.deepseek.
 - 勾选要保存的事项，选择日历、提醒事项或两者。Mac 和 iPhone 使用同一 Apple 账户且开启相应 iCloud 同步时，选择 iCloud 日历与提醒列表即可同步。
 - 如更新后无法框选，先退出并重开应用，再检查「系统设置 → 隐私与安全性 → 录屏与系统录音」。开发版签名可能随构建变化，需要重新授权。
 
+## 使用系统快捷指令框选（0.9.2 起）
+
+在 Mac 的「快捷指令」中新建「Dot todo 框选」，仅添加一个「截屏」操作，选「交互」，展开箭头，将「所选内容」设为「自定义」。不要选全屏幕或窗口。无需给这条指令另设快捷键。
+
+用 `shortcuts list --show-identifiers` 查到自己创建的指令 UUID，退出 Dot todo，将下面的占位内容替换为该 UUID 后执行并重新打开应用。
+
+```sh
+defaults write local.dottodo.capture regionShortcutID -string '替换为指令 UUID'
+```
+
+⌥D 运行绑定的指令，返回的图片会用于云端识别。请只绑定自己确认过的截屏操作。Esc 取消，⌥⇧D 仍用于手动填写。菜单栏「备用框选」使用原录屏权限。重建指令后需重新绑定。要恢复原方式，退出应用，执行 `defaults delete local.dottodo.capture regionShortcutID`，再启动。
+
 ## 本地构建
 
 需要 Apple Silicon Mac、macOS 14+ 和 Xcode 命令行工具。双击根目录的 `Install.command` 可在临时目录编译并打开系统安装器。也可以在仓库根目录运行以下命令。

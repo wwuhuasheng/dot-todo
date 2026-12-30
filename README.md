@@ -12,7 +12,9 @@
 | **⌥⇧D** | 快速填写日程或提醒 |
 | **Esc** | 取消框选 |
 
-**0.9.1 默认使用 DeepSeek Flash**。在菜单栏「AI 识别设置」填入自己的 [DeepSeek API Key](https://platform.deepseek.com/api_keys)，点击「测试图片」后保存。也可自定义兼容 OpenAI Chat Completions 的视觉模型。首次框选时允许录屏，并按系统提示重启。
+**默认使用 DeepSeek Flash**。在菜单栏「AI 识别设置」填入自己的 [DeepSeek API Key](https://platform.deepseek.com/api_keys)，点击「测试图片」后保存。也可自定义兼容 OpenAI Chat Completions 的视觉模型。默认框选需要录屏权限。
+
+0.9.2 可选用[系统快捷指令框选](Docs/Guide.md)。绑定后仍按 ⌥D，菜单栏保留原来的备用框选。
 
 框选区域、导入的图片或提交的文字会发送给所选服务，可能产生费用。核对并确认后才写入系统。⌥⇧D 手动填写无需联网或密钥。
 
