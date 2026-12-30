@@ -133,7 +133,7 @@ struct Capture: View {
             }
             do {
                 try Task.checkCancellation()
-                let client = try ModelStore.client(config)
+                let client = try ModelStore.automaticClient(config)
                 let results = try await client.recognize(request.input, base:request.base, capturedAt:request.capturedAt)
                 guard id == requestID, !Task.isCancelled, original == model.text else { return }
                 pending = nil
@@ -156,6 +156,10 @@ struct Capture: View {
                 expanded = results.count == 1 ? results.first?.id : nil
             } catch {
                 guard id == requestID, !Task.isCancelled else { return }
+                if let problem = error as? ModelProblem, problem == .keychain || problem == .missingKey {
+                    model.aiSettings = true
+                    return
+                }
                 parseMessage = (error as? ModelProblem ?? .transport).localizedDescription
             }
         }

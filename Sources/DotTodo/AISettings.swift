@@ -1,17 +1,57 @@
 import SwiftUI
 import Security
+import LocalAuthentication
 
-enum ModelStore {
+@MainActor enum ModelStore {
+    private static var session: CloudRecognition?
+    static var temporary: Bool { session != nil }
+    static func useOnce(_ config: ModelConfiguration, typed: String) throws {
+        guard !typed.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || temporary else {
+            throw ModelProblem.missingKey
+        }
+        session = try client(config, typed:typed)
+    }
+    static func endSession() { session = nil }
+    static var saved: ModelConfiguration? { session?.configuration ?? persisted }
+
+    private static let optIn = "cloudRecognition.keychainBuild"
+    // Ad-hoc signatures change on rebuild. Never touch a prior binary's ACL.
+    private static let currentBuild: String? = {
+        var code: SecCode?
+        var binary: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &binary) == errSecSuccess, let binary,
+              SecCodeCopySigningInformation(binary, SecCSFlags(rawValue:kSecCSSigningInformation), &info) == errSecSuccess,
+              let hash = (info as? [String:Any])?[kSecCodeInfoUnique as String] as? Data,
+              !hash.isEmpty else { return nil }
+        return hash.map { String(format:"%02x", $0) }.joined()
+    }()
+    static var remembered: Bool {
+        guard let currentBuild else { return false }
+        return UserDefaults.standard.string(forKey:optIn) == currentBuild
+    }
+    static func automaticClient(_ config: ModelConfiguration) throws -> CloudRecognition {
+        guard temporary || remembered else {
+            throw ModelProblem.missingKey
+        }
+        return try client(config)
+    }
+
     private static let preference = "cloudRecognition.v1"
-    static var saved: ModelConfiguration? {
+    private static var persisted: ModelConfiguration? {
         guard let data = UserDefaults.standard.data(forKey: preference) else { return nil }
         return try? JSONDecoder().decode(ModelConfiguration.self, from:data)
     }
 
     // Bind the key to the full endpoint. Editing the host must never redirect a saved secret.
     private static func query(_ config: ModelConfiguration) throws -> [String:Any] {
-        [kSecClass as String:kSecClassGenericPassword,
-         kSecAttrService as String:"local.dottodo.capture.cloud",
+        guard let currentBuild else { throw ModelProblem.keychain }
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return [kSecClass as String:kSecClassGenericPassword,
+         kSecUseAuthenticationContext as String:context,
+         kSecAttrService as String:"local.dottodo.capture.cloud." + currentBuild,
          kSecAttrAccount as String:try config.endpoint().absoluteString]
     }
 
@@ -23,7 +63,11 @@ enum ModelStore {
             guard !key.contains(where: \.isWhitespace) else { throw ModelProblem.missingKey }
             return CloudRecognition(configuration:config, key:key)
         }
-        guard let prior = saved, try prior.endpoint() == config.endpoint() else { throw ModelProblem.missingKey }
+        if let session {
+            guard try session.configuration.endpoint() == config.endpoint() else { throw ModelProblem.missingKey }
+            return CloudRecognition(configuration:config, key:session.key)
+        }
+        guard remembered, let prior = persisted, try prior.endpoint() == config.endpoint() else { throw ModelProblem.missingKey }
         var match = try query(config)
         match[kSecReturnData as String] = true
         var output: CFTypeRef?
@@ -38,7 +82,7 @@ enum ModelStore {
         let next = try client(config, typed:typed)
         let match = try query(config)
         let data = try JSONEncoder().encode(config)
-        if !typed.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+        if temporary || !typed.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
             let values = [kSecValueData as String: Data(next.key.utf8)]
             var status = SecItemUpdate(match as CFDictionary, values as CFDictionary)
             if status == errSecItemNotFound {
@@ -46,8 +90,10 @@ enum ModelStore {
             }
             guard status == errSecSuccess else { throw ModelProblem.keychain }
         }
-        if let previous = saved, try previous.endpoint() != config.endpoint() { try remove(previous) }
+        if remembered, let previous = persisted, try previous.endpoint() != config.endpoint() { try remove(previous) }
         UserDefaults.standard.set(data, forKey:preference)
+        UserDefaults.standard.set(currentBuild, forKey:optIn)
+        endSession()
     }
 
     private static func remove(_ config: ModelConfiguration) throws {
@@ -56,8 +102,10 @@ enum ModelStore {
     }
 
     static func clear() throws {
-        if let config = saved { try remove(config) }
+        if temporary { endSession(); return }
+        if remembered, let config = persisted { try remove(config) }
         UserDefaults.standard.removeObject(forKey:preference)
+        UserDefaults.standard.removeObject(forKey:optIn)
     }
 }
 
@@ -70,11 +118,12 @@ struct AISettings: View {
     @State private var status = ""
     @State private var success = false
     @State private var test: Task<Void,Never>?
+    @State private var remember = true
     @State private var confirmRemoval = false
 
     private var reuse: Bool {
         guard let prior = ModelStore.saved, let endpoint = try? prior.endpoint() else { return false }
-        return (try? configuration.endpoint()) == endpoint
+        return (ModelStore.temporary || (remember && ModelStore.remembered)) && (try? configuration.endpoint()) == endpoint
     }
 
     private var cleaned: ModelConfiguration {
@@ -112,6 +161,9 @@ struct AISettings: View {
         test = Task { @MainActor in
             defer { test = nil }
             do {
+                if !remember && !ModelStore.temporary && key.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                    throw ModelProblem.missingKey
+                }
                 let client = try ModelStore.client(cleaned, typed:key)
                 let date = Date()
                 let rows = try await client.recognize(sample(image), base:date)
@@ -155,14 +207,22 @@ struct AISettings: View {
                 }
                 GridRow {
                     Text("API Key")
-                    SecureField(reuse ? "已保存到钥匙串，留空沿用" : "密钥仅保存在这台 Mac 的钥匙串", text:$key)
+                    SecureField(reuse ? "留空沿用现有密钥" : "请输入服务商 API Key", text:$key)
                         .focused($enteringKey)
+                }
+                GridRow {
+                    Color.clear.frame(width:1,height:1)
+                    Toggle("在这台 Mac 上记住 API Key（登录钥匙串）", isOn:$remember)
                 }
                 GridRow {
                     Color.clear.frame(width:1,height:1)
                     Toggle("请求 JSON 模式（接口不支持时关闭）", isOn:$configuration.jsonMode)
                 }
             }.textFieldStyle(.roundedBorder).disabled(test != nil)
+            if !remember {
+                Text("本次使用 · 密钥仅保留到退出应用，原钥匙串记录不变。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Text("启用后，框选区域、导入的图片或提交的文字会发送到上述服务，并附带日期和时区。请确认服务可信，调用可能产生费用。手动填写不会上传。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             HStack {
@@ -176,12 +236,16 @@ struct AISettings: View {
             Divider()
             HStack {
                 if ModelStore.saved != nil {
-                    Button("移除配置",role:.destructive) { confirmRemoval = true }.disabled(test != nil)
+                    Button(ModelStore.temporary ? "结束本次使用" : "移除配置",role:.destructive) { if ModelStore.temporary { ModelStore.endSession(); done(false) } else { confirmRemoval = true } }.disabled(test != nil)
                 }
                 Spacer()
                 Button("取消") { done(false) }.keyboardShortcut(.cancelAction)
-                Button(pending ? "保存并识别" : "保存并启用") {
-                    do { try ModelStore.save(cleaned,typed:key); done(true) }
+                Button(remember ? (pending ? "保存并识别" : "保存并启用") : (pending ? "本次使用并识别" : "本次使用")) {
+                    do {
+                        if remember { try ModelStore.save(cleaned,typed:key) }
+                        else { try ModelStore.useOnce(cleaned,typed:key) }
+                        done(true)
+                    }
                     catch { report(error) }
                 }.keyboardShortcut(.defaultAction).disabled(test != nil)
             }
@@ -191,7 +255,7 @@ struct AISettings: View {
         .onChange(of:configuration) { _,_ in status = "" }
         .onChange(of:key) { _,_ in status = "" }
         .onDisappear { test?.cancel() }
-        .alert("移除 AI 配置和对应密钥？",isPresented:$confirmRemoval) {
+        .alert("移除配置及当前版本保存的密钥？",isPresented:$confirmRemoval) {
             Button("取消",role:.cancel) {}
             Button("移除",role:.destructive) {
                 do { try ModelStore.clear(); done(false) } catch { report(error) }
