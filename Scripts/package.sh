@@ -26,7 +26,7 @@ plutil -replace 0.BundleOverwriteAction -string upgrade "$stage/components.plist
 pkgbuild --root "$stage/root" --component-plist "$stage/components.plist" \
     --identifier local.dottodo.capture.pkg --version "$version" \
     --install-location /Applications "$stage/$name.pkg"
-ditto -c -k --keepParent "$stage/root/Dot todo.app" "$stage/$name.zip"
+(cd "$stage/root" && /usr/bin/zip -q -X -r "$stage/$name.zip" "Dot todo.app")
 pkgutil --expand-full "$stage/$name.pkg" "$stage/expanded"
 for file in Contents/MacOS/DotTodo Contents/Info.plist; do
     cmp "$app/$file" "$stage/expanded/Payload/Dot todo.app/$file"
